@@ -283,18 +283,18 @@ No Production configuration, credentials, existing migrations, or recovery autho
 
 The following changes address the six findings raised against reviewed HEAD `1117f87d34c8137c383f2fece6fc35e5dc39a36a`. Line numbers refer to this revised file version and are included for fresh review.
 
-| Finding | Revised line | Change |
+| Finding | Revised lines | Change |
 |---|---:|---|
-| F1 | 75 | Disposition described in the corresponding dependency section. |
-| F2 | 90 | Disposition described in the corresponding dependency section. |
-| F3 | 176 | Disposition described in the corresponding dependency section. |
-| F4 | 105 | Disposition described in the corresponding dependency section. |
-| F5 | 134 | Disposition described in the corresponding dependency section. |
-| F6 | 120 | Disposition described in the corresponding dependency section. |
+| F1 | 75–89 | See the complete dependency section. |
+| F2 | 90–104 | See the complete dependency section. |
+| F3 | 176–190 | See the complete dependency section. |
+| F4 | 105–119 | See the complete dependency section. |
+| F5 | 134–147 | See the complete dependency section. |
+| F6 | 120–133 | See the complete dependency section. |
 
 Additional evidence baseline and cross-cutting distinctions: lines 25–56. Escalation questions were aligned with the revised D02–D09 scopes.
 
-
+## Current status snapshot
 
 | ID | Provider response | Written confirmation required | Internal decision required | Gate |
 |---|---|---|---|---|
