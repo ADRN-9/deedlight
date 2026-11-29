@@ -22,30 +22,37 @@ Provider response status is restricted to:
 
 Initial status for every question: **NOT SUBMITTED**. Do not promote a status based on verbal assurances, generic PostgreSQL behavior, disposable-database tests, or an unanswered ticket.
 
-## Provider evidence baseline (not project-specific proof)
+## Provider evidence baseline (publicly documented behavior; not DeedLight Production evidence)
 
-The following public Supabase documentation was reviewed as background for this escalation. It does not establish the behavior of DeedLight's particular Production project or substitute for written provider guarantees.
+The following current Supabase documentation and Knowledge Base articles establish documented platform behavior for the stated workflows. These are **provider-published facts**, not proof that the same operation has been run against DeedLight Production. Product/plan/version applicability and DeedLight-specific runtime behavior must still be recorded independently.
 
-1. Restore to a new project: https://supabase.com/docs/guides/platform/clone-project
-   - Describes database-only restoration, including schema, data, indexes, roles, permissions and users.
-   - Describes manual reconfiguration requirements and warns that extensions configured for external operations (including pg_cron, pg_net and wrappers) must be disabled after the copy completes.
-   - States that enabled extensions are copied.
-2. Database backups and PITR: https://supabase.com/docs/guides/platform/backups
-   - Describes physical backups, WAL-based PITR and restore behavior.
-   - Notes that the project is inaccessible during restoration.
-   - States that custom-role passwords are not included in downloadable daily backup files and need resetting after restoration.
-3. Postgres roles: https://supabase.com/docs/guides/database/postgres/roles
-   - Documents custom login roles and role permissions.
-4. Connecting to Postgres / pooler modes: https://supabase.com/docs/guides/database/connecting-to-postgres
-   - Describes direct, session-pooler and transaction-pooler connection modes and their intended use.
-5. Vault: https://supabase.com/docs/guides/database/vault
-   - Describes encrypted secret storage and key management. Restore portability and independence must be confirmed for the precise operation under review.
-6. pgsodium: https://supabase.com/docs/guides/database/extensions/pgsodium
-   - Supabase currently discourages new pgsodium usage and documents a pending deprecation path.
-7. Extensions overview: https://supabase.com/docs/guides/database/extensions
-8. Supabase Auth JWTs: https://supabase.com/docs/guides/auth/jwts
+1. **Restore to a new project / binary clone**: https://supabase.com/docs/guides/platform/clone-project (updated Nov 23, 2026).
+   - The database copy includes schema, data, indexes, database roles/permissions/users, Auth user data (accounts, hashed passwords and auth-schema records), and the encryption root key. Copying the root key means Vault secrets and encrypted columns remain readable in the new project.
+   - Selected configuration transfers: compute instance size, disk attributes, SSL enforcement and network restrictions.
+   - Manual reconfiguration is required for Storage objects/settings (only Storage metadata copies), Edge Functions, Auth settings and API keys, Realtime settings, Database settings, integrations/settings, and project settings such as read replicas, log drains and add-ons.
+   - Restore-to-new-project is a **binary restore**: enabled extensions that perform external operations (including pg_net, pg_cron and wrappers) are copied. Their jobs start as soon as restore completes. Supabase documents no way to exclude or pause them going into the restore.
+   - A **logical restore with the Supabase CLI** is the documented alternative when cron jobs, webhook triggers or wrapper definitions must be inspected/removed before an external extension runs. It is manual and does not carry the encryption root key; the key must be migrated separately if Vault secrets/encrypted columns are to remain readable.
+2. **How to stop pg_cron jobs from running on a restored project or branch**: https://supabase.com/kb/troubleshooting/how-to-stop-pg_cron-jobs-from-running-on-a-restored-project-or-branch (updated Nov 5, 2026).
+   - A copy starts its pg_cron jobs before an operator can disable them.
+   - A copy has the same system_identifier, settings and rows as its source, including a database-resident environment marker.
+   - Branch without data contains jobs defined in migrations, created active; hand-created Production jobs are not included. Branch with data and restore-to-new-project contain data and active jobs from the copied snapshot.
+   - The KB's suggested guards are mitigations with limits, not provider-enforced clone identity: a home-row guard applies only to branch-without-data; data branches/restores copy the row. Receiver-side secret rotation is an operational mitigation with a timing window and must not be confused with pre-execution isolation.
+   - The KB explicitly excludes in-place backup restore over the same project, database webhooks/triggers/wrappers outside its examples, and third-party API key handling from the described guards.
+3. **Vault and project root encryption key**: https://supabase.com/docs/guides/database/vault (updated Nov 16, 2026).
+   - Vault stores secret ciphertext in database tables and exposes decrypted values through `vault.decrypted_secrets`; access to that view must be privilege-restricted.
+   - Supabase manages a per-project root encryption key outside the database. The Management API can return the root key to an authorized project administrator.
+   - Same-project pause/restore and in-place PITR keep the same key. Restore-to-new-project and branching copy the key to the new project. A manual pg_dump/pg_restore creates a fresh project key unless the key is deliberately migrated.
+   - The root encryption key is an encryption-at-rest/decryption key for Vault/related data; it is **not** a unique incarnation attestation and is **not** an external KMS/HSM signing key. A copied Vault secret may be decrypted by a role authorized to read the decrypted view.
+4. **Connection pooling**: https://supabase.com/docs/guides/database/connecting-to-postgres and https://supabase.com/docs/guides/database/connecting-to-postgres/pooling-and-limits.
+   - Supabase hosted shared pooler is Supavisor; shared transaction mode multiplexes clients onto backend connections, while shared session mode keeps an assigned backend for a client session.
+   - Supabase's dedicated pooler is PgBouncer (Pro plan and above) and runs in transaction mode only. It is a separate product/path and must not be described as Supavisor. Prepared-statement support and session-feature limits differ by pooler/mode/version.
+   - These general descriptions do not establish the exact isolation/reset behavior of DeedLight's configured endpoint.
+5. **pgsodium**: https://supabase.com/docs/guides/database/extensions/pgsodium.
+   - Supabase labels pgsodium **pending deprecation**, does not recommend new use, and recommends Vault for secret storage. Vault is a separate extension and does not depend on pgsodium, though both use the same per-project root key.
+6. **Backups/PITR**: https://supabase.com/docs/guides/platform/backups.
+   - Use for provider's general backup/PITR behavior; mode-specific role/credential/session semantics still require explicit evidence where not stated by the relevant workflow documentation.
 
-**Evidence limitation:** C628's reported observations (including shared PostgreSQL system_identifier behavior and scheduled-job execution timing) are carried forward as investigation leads. This document does not independently reproduce them against DeedLight Production. Provider confirmation is requested below. A database system identifier, endpoint certificate, project ref, copied row, GUC, Vault secret or cron state must not be treated as proof of a unique restore incarnation without a documented security guarantee.
+**Evidence boundary:** The clone facts above are provider-documented for restore-to-new-project/branch workflows. They are not independent DeedLight Production observations. C628's reported Production observations remain unverified unless supported by a DeedLight runtime artifact. Do not generalize clone semantics to every in-place restore, failover or provider recovery path without evidence. In particular, do not treat a copied PostgreSQL system_identifier, project marker row, endpoint URL, copied role, copied Auth record, Vault secret, root key or cron state as a unique Production incarnation credential.
 
 ---
 
@@ -68,86 +75,89 @@ The following public Supabase documentation was reviewed as background for this 
 ### D02 — PITR restoration and physical-clone state semantics
 
 - **Response status:** NOT SUBMITTED
-- **Provider written confirmation required:** YES
+- **Provider written confirmation required:** YES, for semantics not already stated in the published clone documentation and for plan/version-specific applicability.
 - **DeedLight architecture decision required:** YES
-- **Exact technical question:** For each restore mode, exactly which database state is rewound/copied, which state is newly provisioned, which credentials/roles/secrets/extensions/settings are preserved or regenerated, and what provider event identifies completion?
-- **Expected guarantee:** An authoritative matrix for in-place PITR, physical backup restore, restore-to-new-project, project branching and failover, covering schema/data/WAL, role catalog and credential verifiers, Vault key material, extensions, cron metadata, connection endpoints, TLS certificates, network controls, service configuration and project identifiers.
-- **Scenarios to answer:** Restore to before (a) authorization issue, (b) authorization consumption, (c) key revocation, (d) principal password rotation, (e) cron disablement, and (f) schema/extension update. Include a clone made while source is live and a clone restored to a historical point.
-- **Acceptance criteria:** For every supported mode, compare pre/post inventories and prove which values persist, rewind, regenerate or require manual setup. Verify old consumed/revoked authorization does not become valid. Verify restore completion and endpoint readiness are separately observable.
+- **Documented restore-to-new-project facts:** The current Supabase clone guide says a binary clone copies schema, all data/indexes, database roles/permissions/users, Auth user accounts and hashed passwords/auth-schema records, the per-project encryption root key, and selected configuration (compute size, disk attributes, SSL enforcement and network restrictions). It does not copy Storage objects (only metadata), Edge Functions, Auth settings/API keys, Realtime settings, Database settings, integrations/settings or project settings such as read replicas, log drains and add-ons. Enabled external-operation extensions are copied and their jobs start as soon as restore completes.
+- **Exact unresolved provider question:** For in-place PITR, same-project physical restore, project branching (with and without data), failover and other restore modes, which of the above database/catalog/credential/secret/configuration items are rewound, retained, regenerated, invalidated or excluded? What event/API proves each restore phase and completion? Identify plan, PostgreSQL version and workflow.
+- **Expected guarantee:** A versioned restore-mode matrix covering schema/data/WAL, role catalog and password verifiers, Auth user records, JWT signing configuration and API keys, Vault root key, encrypted Vault rows/decrypted-secret access, enabled extensions and cron metadata, endpoint/project identity, TLS, network restrictions, selected project settings and provider-managed integrations.
+- **Scenarios to answer:** Restore to before (a) authorization issuance, (b) consumption, (c) revocation, (d) database password rotation, (e) Auth/JWT key or API-key rotation, (f) cron disablement and (g) extension/configuration changes. Include binary clone and logical restore comparisons.
+- **Acceptance criteria:** For every supported mode, inventory source and destination before/after and prove which state is copied/rewound/regenerated/manual. Verify copied Auth records and role credentials behave as documented; verify which Auth settings/API keys require reconfiguration. Verify Vault root-key and decrypted-secret behavior without exposing secret values. Verify restore completion and endpoint readiness are separately observable. Do not infer one mode's behavior from another.
 - **Owner:** Supabase Database/Backup Engineering; DeedLight Database Lead.
-- **Required provider response/configuration:** Versioned restore semantics, credential and secret handling matrix, lifecycle event documentation, and supported audit/log evidence.
-- **Security consequence if unavailable:** DeedLight may incorrectly assume a security control survives a rollback or clone.
-- **Fail-closed behavior:** Treat restore semantics not explicitly covered by evidence as unknown; quarantine restored databases from privileged trust paths.
+- **Required provider response/configuration:** Written, version/plan-specific matrix for modes not fully covered by docs, exact completion event/audit interface, and credential/session invalidation semantics.
+- **Security consequence if unavailable:** DeedLight may incorrectly assume that credentials, revoked authorizations or security controls survive rollback/clone.
+- **Fail-closed behavior:** Treat any undocumented mode as unknown; quarantine restored databases and reject privileged/outbound trust until independent re-enrollment.
 
 ### D03 — Scheduled extension execution during restore/clone
 
 - **Response status:** NOT SUBMITTED
-- **Provider written confirmation required:** YES
+- **Provider written confirmation required:** YES, narrowly for any supported exception, pre-execution suppression control, or plan/version-specific difference from the published binary-clone behavior.
 - **DeedLight architecture decision required:** YES
-- **Exact technical question:** Can any copied/restored scheduled task or extension execute before DeedLight can identify and quarantine the new incarnation? Is there a provider-supported way to suppress execution before first workload start?
-- **Expected guarantee:** A documented pre-execution quarantine or, if unavailable, explicit confirmation that no such guarantee exists. Include pg_cron, pg_net, wrappers, triggers, extensions and provider-managed schedulers.
-- **Scenarios to answer:** PITR in-place restore; physical restore; restore-to-new-project clone; branch; extension re-enable; job execution during provider recovery and before dashboard/API availability.
-- **Acceptance criteria:** In an isolated provider-approved project, install a harmless scheduled sentinel and outbound-call sentinel; restore/clone; capture exact earliest execution relative to database/network readiness; prove outbound Production-like destinations reject the copy; test the documented suppression mechanism (if offered) before first job execution.
-- **Owner:** Supabase Platform/Database Engineering; DeedLight Delivery Owner.
-- **Required provider response/configuration:** Written statement of whether pre-start suppression exists, supported API/control and its timing guarantee; otherwise written confirmation that copied jobs may run and must be contained externally.
-- **Security consequence if unavailable:** A restored database can send messages or invoke external mutation endpoints using copied schedules before operator intervention.
-- **Fail-closed behavior:** All outbound endpoints require independent environment/incarnation authorization. Never trust a cron row, claim token, database flag or copied secret as proof of Production identity.
+- **Documented provider facts:** For restore-to-new-project binary clones, Supabase documents that enabled external-operation extensions (including pg_cron, pg_net and wrappers) are copied and their jobs start as soon as restore completes; there is no way to exclude or pause them going into the restore. The Nov 5, 2026 KB says copied jobs start before an operator can disable them. Branch-without-data copies active jobs defined by migrations; branch-with-data and physical/PITR restore copies active jobs and data. The same KB documents that copied system_identifier, settings and rows can match the source. A branch-without-data home-row guard does not protect a data branch or restore because those copy the marker row. Receiver-side secret rotation is a mitigation after copy creation, not proof of rejection before operator intervention.
+- **Exact unresolved provider question:** Is there any supported provider-side, pre-execution quarantine/suppression mechanism or exception for the applicable restore/branch workflow, plan and version? If none, explicitly confirm that copied jobs can execute before operator action and identify the exact documented boundary. Clarify in-place restore behavior separately; the KB's example guards expressly do not cover in-place restore over the same project.
+- **Expected guarantee:** DeedLight's external Production receivers—not copied database rows, cron state or operator timing—must independently reject any request from a clone/branch/restored incarnation before an operator can intervene. No copied database secret, environment marker, shared system_identifier or copied job credential alone can authorize a Production action.
+- **Scenarios to answer/test:** (1) branch without data; (2) branch with data; (3) restore-to-new-project from physical backup; (4) restore-to-new-project using PITR; (5) in-place PITR/restore; (6) extension/job re-enable; (7) pg_cron→pg_net, Database Webhook/trigger and wrapper paths; (8) third-party API call. Capture first execution relative to restore completion and operator access.
+- **Acceptance criteria:** In an isolated non-production source, install harmless scheduled sentinels that call controlled receiver endpoints. Create each copy type with active jobs. At the first possible copied-job execution—and **before any operator intervention, manual job disablement or post-copy secret rotation**—the external Production-equivalent receiver must reject every copy-originated request (e.g. 401/403), while accepting the authorized source request. Prove no protected state mutation, email/send, webhook action or third-party side effect occurs. Capture receiver audit logs and copied cron/job-run evidence. Test each endpoint class independently, including copied credentials, Auth/JWT bearer tokens and Vault-derived secrets. If rejection requires a human to rotate a secret after creation, the pre-intervention acceptance criterion fails. Also test the documented receiver-side rotation mitigation as defense-in-depth, not as the primary identity proof.
+- **Owner:** Supabase Platform/Database Engineering; DeedLight Delivery Owner and External Endpoint Owner.
+- **Required provider response/configuration:** Written statement of any supported pre-start control/exception and its timing guarantee; otherwise record the published no-pre-pause behavior as known and do not block on asking the provider to reconfirm it.
+- **Security consequence if unavailable:** Copied cron/extension jobs can call live Production endpoints before the operator can disable them.
+- **Fail-closed behavior:** All Production endpoints require independent, externally verifiable environment/incarnation authorization. Reject missing, copied, stale, replayed or ambiguous identity. Do not trust cron row, claim token, database flag, Vault secret or copied JWT alone.
 
 ### D04 — Connection-pool database-principal isolation
 
 - **Response status:** NOT SUBMITTED
-- **Provider written confirmation required:** YES
+- **Provider written confirmation required:** YES, for exact hosted implementation/version semantics and guarantees not fully specified in public docs.
 - **DeedLight architecture decision required:** YES
-- **Exact technical question:** In Supavisor transaction mode (and any dedicated pooler used), what are the exact pool partitioning keys and backend role semantics? Can two client principals ever share a backend in a way that leaks role, session state, prepared statements, temporary objects, advisory locks or authorization context?
-- **Expected guarantee:** Documented authentication and backend-session isolation for each supported pooler/mode/version, including role switching, transaction reset behavior, connection reuse, cancellation and error paths.
-- **Scenarios to answer:** Two distinct login roles interleaving transactions; SET ROLE / RESET ROLE; SET and SET LOCAL variables; commit/rollback; aborted transaction; prepared statement reuse; temp table; advisory lock; connection timeout/recycle; credential rotation.
-- **Acceptance criteria:** Provider-approved concurrent test using separate least-privilege roles. Assert session_user/current_user/effective privileges and absence of cross-request state across successful and failed transactions. Run against the exact Production pooler endpoint/mode and record versions/configuration.
+- **Product distinction:** On Supabase-hosted projects, the shared pooler is **Supavisor**. Its transaction mode multiplexes clients onto shared backend connections; its session mode assigns a backend connection to one client for that session. The dedicated pooler available on Pro and above is **PgBouncer**, a separate pooler that runs in transaction mode only. Do not conflate Supavisor and PgBouncer or transfer guarantees between them. Record the actual DeedLight hostname, port, pooler, mode and version.
+- **Exact technical question:** For the exact DeedLight endpoint, what are the pool partition keys, client authentication and backend role semantics, transaction reset guarantees, prepared-statement behavior, cancellation/error cleanup and connection-recycle behavior? Can state or authorization context cross between client principals?
+- **Expected guarantee:** Documented, version-specific isolation for each product/mode actually used. Transaction mode must not leak role/session state between clients; session mode must not reuse a checked-out backend across client sessions before a documented reset. Clarify unsupported session-level features and PgBouncer prepared-statement support/version requirements.
+- **Scenarios to answer/test:** Distinct login roles interleaving successful and failed transactions; SET ROLE/RESET ROLE; SET/SET LOCAL; commit/rollback/aborted transaction; prepared statements; temp objects; advisory locks; cancellation; timeout; pool recycle; password rotation; role revocation; already-checked-out session; direct vs Supavisor session vs Supavisor transaction vs dedicated PgBouncer transaction.
+- **Acceptance criteria:** Run a provider-approved concurrent two-principal test against each exact DeedLight pooler endpoint/mode. Record hostname/port/product/version. Assert session_user/current_user/effective privileges and absence of cross-client state after success, rollback, cancellation and reconnect. Prove credential revocation affects fresh connections and establish the behavior of already-authenticated pooled sessions. Do not use generic PgBouncer or PostgreSQL behavior as proof of Supavisor behavior.
 - **Owner:** Supabase Supavisor/Pooler Engineering; DeedLight Database Architect.
-- **Required provider response/configuration:** Pool key definition, role authentication semantics, session reset guarantees, unsupported SQL/session features, and exact pooler implementation/version.
+- **Required provider response/configuration:** Pool key definition, backend assignment/reset semantics, version/feature matrix and supported isolation test guidance for hosted Supavisor and (if used) dedicated PgBouncer.
 - **Security consequence if unavailable:** A request may execute under a prior principal's effective authorization context.
-- **Fail-closed behavior:** Do not rely on mutable session state for recovery authorization; use separately authenticated narrow connections and transaction-bound checks. If isolation cannot be proven, prohibit this pooler path for privileged recovery.
+- **Fail-closed behavior:** Do not rely on mutable session state for recovery authorization. Use separately authenticated narrow connections and transaction-bound checks; prohibit any unproven pooler path for privileged recovery.
 
 ### D05 — Supported PostgreSQL Ed25519 and COSE verification
 
 - **Response status:** NOT SUBMITTED
 - **Provider written confirmation required:** YES
 - **DeedLight architecture decision required:** YES
-- **Exact technical question:** Which exact managed Supabase PostgreSQL versions and provider-supported extensions/libraries expose Ed25519 verification and standards-conformant COSE Sign1 verification? Are those functions allowed under managed roles and supported through major-version upgrades?
+- **Exact technical question:** Which exact managed Supabase PostgreSQL versions and provider-supported extensions/libraries expose Ed25519 verification and standards-conformant COSE Sign1 verification? Are those functions permitted under managed roles and supported through major-version upgrades?
 - **Expected guarantee:** Named, maintained and supported implementation; exact version/function signatures; algorithm restrictions; canonical encoding/parser behavior; security patch policy; upgrade compatibility. Distinguish Ed25519 primitive verification from complete COSE protected-header, payload and algorithm validation.
 - **Scenarios to answer:** Valid signature; modified payload; wrong key; unknown key ID; malformed CBOR; duplicate/non-canonical headers; unsupported algorithm; algorithm confusion; detached payload; expired/revoked authorization; extension upgrade/removal.
-- **Acceptance criteria:** Independent test vectors (including malformed/adversarial cases) against the exact managed PostgreSQL version and extension. Verify no downgrade or alternate algorithm path. Document extension ownership and support lifecycle. No disposable PostgreSQL result alone qualifies.
+- **Acceptance criteria:** Independent test vectors, including malformed/adversarial cases, against exact managed PostgreSQL version and extension. Verify no downgrade or alternate algorithm path. Document extension ownership and support lifecycle. Do not rely on a disposable PostgreSQL result alone.
 - **Owner:** Supabase Database/Extensions Engineering; DeedLight Cryptography Reviewer.
-- **Required provider response/configuration:** Supported extension/function matrix, versions, provider restrictions, maintenance/deprecation policy, and upgrade guarantees.
+- **Required provider response/configuration:** Supported extension/function matrix, versions, provider restrictions, maintenance/deprecation policy and upgrade guarantees.
 - **Security consequence if unavailable:** Database verification may rely on unsupported, incomplete or deprecated cryptographic code.
-- **Fail-closed behavior:** No substitution with HMAC, pgjwt, deprecated pgsodium or hand-rolled parsing unless separately designed, reviewed and explicitly accepted. Unsupported verification means no privileged recovery.
+- **Fail-closed behavior:** Supabase documents pgsodium as **pending deprecation** and does not recommend new use; Vault is a separate extension and does not depend on pgsodium. Do not describe pgsodium as already deprecated. Do not select pgsodium, pgjwt or hand-rolled COSE parsing as an unreviewed fallback. Any proposed cryptographic implementation requires a separate DeedLight design review and supported maintenance path. Unsupported verification means no privileged recovery.
 
 ### D06 — Independent database-principal authentication
 
 - **Response status:** NOT SUBMITTED
 - **Provider written confirmation required:** YES
 - **DeedLight architecture decision required:** YES
-- **Exact technical question:** Can a dedicated recovery database login be authenticated independently of rollback-prone database contents, and what precisely happens to its role, password verifier, memberships, grants and active sessions across each restore mode?
-- **Expected guarantee:** Authentication is not silently resurrected by restoring role catalog state; revocation/rotation can be enforced outside the restored snapshot; distinct principals are supported and least-privilege grants can be maintained.
-- **Scenarios to answer:** Role created before snapshot; password rotated after snapshot; role revoked/dropped after snapshot; restore to before rotation/revocation; physical clone; connection pool retains old session; provider-managed password reset.
-- **Acceptance criteria:** Create distinct recovery and application principals; prove grants are minimal; rotate/revoke; perform restore scenarios; test fresh and existing sessions; prove revoked credential cannot authenticate after recovery. Verify credential recovery procedure without exposing secrets.
+- **Exact technical question:** For each restore mode, can a dedicated recovery login be authenticated and revoked independently of rollback-prone database contents? Precisely what happens to role/password verifiers, memberships, grants, existing direct sessions, checked-out pooler sessions, idle pooled backends and newly established connections?
+- **Expected guarantee:** A credential rotated/revoked outside the restore snapshot cannot be silently resurrected by rollback. The provider must specify whether existing authenticated sessions survive password rotation, role alteration/drop or restore, and how they are forcibly invalidated across direct connections, Supavisor session/transaction modes and dedicated PgBouncer transaction mode.
+- **Scenarios to answer/test:** Role created before snapshot; password rotated/revoked/dropped after snapshot; restore to before rotation/revocation; physical clone; existing direct connection; in-flight transaction; idle and checked-out Supavisor session connection; next transaction on Supavisor transaction mode; dedicated PgBouncer backend; pool recycle; fresh authentication; concurrent credential rotation/reconnect.
+- **Acceptance criteria:** Use separate least-privilege recovery and application principals. Rotate/revoke a test credential after a snapshot, then restore/clone to a state containing the prior verifier. Prove fresh authentication with the old credential is rejected; prove old direct sessions and already-checked-out/pooled sessions cannot continue privileged work after the agreed revocation fence; prove a new pooled transaction cannot inherit old role/session authority. Record the provider-supported mechanism and exact timing. Do not expose credential values.
 - **Owner:** Supabase Database Engineering; DeedLight Infrastructure Owner.
-- **Required provider response/configuration:** Restore-specific role/password semantics and supported revocation/session invalidation procedure.
-- **Security consequence if unavailable:** A database snapshot may restore a previously revoked credential or privileged role.
-- **Fail-closed behavior:** Recovery principal is disabled until its identity, grants and credential state are re-established out-of-band after restore.
+- **Required provider response/configuration:** Restore-specific role/password semantics, existing-session behavior, pooler invalidation mechanism and supported credential revocation procedure.
+- **Security consequence if unavailable:** A snapshot may restore an old credential or leave an already-authenticated session usable after revocation.
+- **Fail-closed behavior:** Recovery principal remains disabled until identity, grants, credential state and all old sessions/pooler paths are independently re-established or fenced after restore.
 
 ### D07 — Restore-incarnation fencing feasibility
 
 - **Response status:** NOT SUBMITTED
 - **Provider written confirmation required:** YES
 - **DeedLight architecture decision required:** YES
-- **Exact technical question:** Does Supabase provide any provider-enforced fence that prevents pre-restore credentials, signatures, database sessions or API requests from being accepted by a restored incarnation? If not, can the provider expose a trustworthy restore event/epoch to an external fence?
-- **Expected guarantee:** A restore invalidates or makes distinguishable all pre-restore authorization state; no restored database can self-assert that it is the current source.
-- **Scenarios to answer:** Restore to a point before token issuance; restore to a point after issuance but before consumption; restore to a point before revocation; clone with copied roles/cron/secrets; source and clone both active.
-- **Acceptance criteria:** Issue a one-time authorization at epoch N; consume/revoke it; restore to a snapshot containing the unconsumed state; demonstrate old authorization rejected by a component whose state was not restored. Demonstrate source and clone cannot both satisfy Production identity.
-- **Owner:** Supabase Platform/Database Engineering; DeedLight Security Architect.
-- **Required provider response/configuration:** Explicit yes/no for native fencing; if yes, API, threat model and guarantees; if no, documented restore events/identifiers and operational limitations.
-- **Security consequence if unavailable:** Authorization replay across rollback/clone remains possible unless an independent DeedLight fence is implemented.
-- **Fail-closed behavior:** A restore/clone event or uncertain lifecycle state invalidates trust. Do not reopen recovery until independent fence confirms a new incarnation.
+- **Exact technical question:** Does Supabase provide a provider-enforced fence that prevents pre-restore credentials, database sessions, signed authorizations, Supabase Auth JWTs/API keys or external API requests from being accepted by a restored/cloned incarnation? If not, can the provider expose a trustworthy restore event/epoch to an external verifier?
+- **Expected guarantee:** A restore/clone cannot replay an authorization, credential or token that was valid in a prior database snapshot. Provider must distinguish database role authentication from Auth JWT/API-key validation and state which settings/keys transfer, are regenerated or require manual reconfiguration.
+- **Scenarios to answer/test:** (1) Restore before token/signature issuance; (2) restore after signed authorization issuance but before consumption; (3) restore before consumption/revocation; (4) restore after database password rotation; (5) copy Auth user records while Auth settings/API keys are not transferred; (6) replay previously issued access JWT, refresh token, anon/publishable key and service-role credential against Data API/Auth; (7) replay signed COSE authorization at the external receiver; (8) reuse existing direct/pooler sessions; (9) call Edge Function, DeedLight API and third-party endpoint with copied credentials; (10) source and clone active concurrently.
+- **Acceptance criteria:** Issue a one-time signed authorization at generation N, consume/revoke it, then restore/clone a snapshot containing its unconsumed form; prove an external verifier whose state is outside PostgreSQL rejects it. Test JWT/API-key validation separately from database login: capture only synthetic test tokens, rotate/revoke the relevant test signing/configuration material, then prove old access/refresh JWTs and API credentials are either rejected immediately by a documented fence or expire within an explicitly bounded, accepted window. Test existing authenticated DB sessions and pooled connections from D06. At the first possible copied-job execution, prove all external Production-equivalent endpoints reject the clone before operator intervention. Demonstrate source remains authorized and source/clone cannot both satisfy Production identity. Record all endpoint responses and audit evidence; no credential values in artifacts.
+- **Owner:** Supabase Platform/Auth/Database Engineering; DeedLight Security Architect and External Endpoint Owner.
+- **Required provider response/configuration:** Written Auth JWT/API-key behavior across clone/restore, signing-key rotation and revocation semantics, restore event/epoch capability, and database session invalidation semantics. Distinguish documented settings that do not transfer on clone from unresolved in-place restore behavior.
+- **Security consequence if unavailable:** Old signed authorizations, JWTs, credentials or pooled sessions may be replayed against live external services after rollback/clone.
+- **Fail-closed behavior:** A restore/clone or uncertain lifecycle event invalidates trust. External endpoints must check an independently controlled generation/incarnation authorization and reject old or copied bearer tokens; no database-resident marker, JWT alone, copied secret or claim token can re-enroll the clone.
 
 ### D08 — Independent monotonic generation authority
 
@@ -165,17 +175,18 @@ The following public Supabase documentation was reviewed as background for this 
 
 ### D09 — External signing and private-key custody
 
-- **Response status:** NOT SUBMITTED (provider question only for provider-managed KMS/HSM integration guarantees)
-- **Provider written confirmation required:** CONDITIONAL
+- **Response status:** NOT SUBMITTED (provider question only for supported external KMS/HSM integration guarantees)
+- **Provider written confirmation required:** CONDITIONAL — only for a claimed Supabase-supported external KMS/HSM integration or provider-specific trust-boundary behavior.
 - **DeedLight architecture decision required:** YES — mandatory internal architecture decision.
-- **Exact technical question:** Does Supabase offer a supported integration to an external KMS/HSM that keeps private signing keys non-exportable and inaccessible to database roles, including restored/cloned projects? What is the documented trust boundary for Vault/root-key restoration and project clones?
-- **Expected guarantee:** Private key never enters PostgreSQL, Vault plaintext, application logs or browser configuration; signing requires independently authenticated authorization; revocation and rotation are independent of database rollback; every signing event is auditable.
-- **Scenarios to answer:** PITR; physical clone; Vault restore; source/clone concurrent operation; key rotation; key revocation; compromised database superuser; KMS outage; ambiguous signing response.
-- **Acceptance criteria:** Clone/restore database and attempt to extract/use key; verify failure. Attempt signing without external authorization; verify rejection. Revoke key and prove all old authorizations invalid. Verify audit event, key version and non-exportability. Verify outage fails closed.
+- **Important key distinction:** Supabase's per-project **Vault encryption root key** is managed in Supabase's secured backend systems, is used to decrypt Vault ciphertext and encrypted columns, and is copied during restore-to-new-project and branching. Vault secrets are encrypted in database storage but are exposed in decrypted form through `vault.decrypted_secrets` to roles granted access. Therefore a binary clone that receives the root key and Vault rows can decrypt copied Vault secrets; a Vault secret is not an external, non-exportable signing key. The root encryption key is not a database-incarnation identifier and must not be used as a signer identity. An independently selected external KMS/HSM signing key is a distinct key with its own custody, identity, authorization and audit boundary.
+- **Exact unresolved technical question:** Does Supabase provide a supported integration to an external KMS/HSM that keeps DeedLight's signing private key non-exportable and inaccessible to PostgreSQL/database roles, copied Vault secrets and restored/cloned projects? What are the provider's documented root-key behavior for each in-place PITR/restore mode not already covered by public docs?
+- **Expected guarantee:** Signing private key remains outside PostgreSQL and Vault; signing requires independently authenticated workload identity and current external authorization; key rotation/revocation survives database rollback; every signing event is auditable. Supabase Vault root-key portability is treated only as documented encryption behavior, not as KMS signing custody.
+- **Scenarios to answer/test:** Binary clone and branch; same-project in-place PITR; logical pg_dump/restore with and without root-key migration; copied Vault secret read via decrypted view; compromised database superuser; external KMS outage; key rotation/revocation; ambiguous signing response; source/clone concurrent operation.
+- **Acceptance criteria:** In a controlled test, clone/restore the database and prove the copied Vault secret is readable wherever the copied root key makes it so; prove it cannot sign because the signing key is held by an independent KMS/HSM. Attempt signing without external authorization; verify rejection. Rotate/revoke signer key and prove prior authorizations fail. Verify non-exportability, scoped workload identity, key version, audit event and outage fail-closed behavior.
 - **Owner:** DeedLight Security Owner and KMS Administrator; Supabase Platform/Security Engineering for provider integration statements.
-- **Required provider response/configuration:** Written KMS/HSM support statement, supported integration method, network/auth model, restore behavior, and confirmation whether Vault encryption root key is portable across relevant clone/restore operations.
-- **Security consequence if unavailable:** A restored or compromised database may gain the ability to impersonate the trusted signer.
-- **Fail-closed behavior:** No signing from database-held private keys or copied Vault secrets. If external KMS authorization cannot be established, refuse signing.
+- **Required provider response/configuration:** Written external KMS/HSM integration support statement, integration method, network/auth model, and any restore-mode-specific root-key behavior not already published.
+- **Security consequence if unavailable:** A copied Vault secret or database compromise could be mistaken for independent signing authority.
+- **Fail-closed behavior:** Never use Supabase Vault or its copied root key as a substitute for an independent signing key. No signing from database-held private keys or copied secrets. If external KMS authorization cannot be established, refuse signing.
 
 ---
 
@@ -194,14 +205,14 @@ We are designing a fail-closed recovery authorization boundary for a production 
 We need written, version-specific answers from the teams responsible for managed PostgreSQL, backup/restore, Supavisor, extensions and platform security. Please answer each numbered question explicitly; where a capability is not supported, please say so rather than suggesting an unverified PostgreSQL workaround.
 
 1. **Physical database identity (D01):** Is there a provider-authenticated attestation for the currently running physical database incarnation? Does it change for PITR, physical restore, clone, branch and failover? Provide interface, issuer/signature, freshness, lifecycle and anti-forgery guarantees.
-2. **Restore semantics (D02):** Provide a restore-mode matrix for data/catalog, role credentials, secrets/Vault root key, extensions, cron jobs, endpoints, TLS, network controls and completion events for in-place PITR, physical restore, new-project clone and branch.
-3. **Scheduled work (D03):** Can pg_cron/pg_net/wrapper or other copied jobs run before an operator can quarantine a restored database? Is there a supported pre-execution suppression/quarantine control? State exact earliest execution timing and limitations.
-4. **Pooler isolation (D04):** Document Supavisor transaction-pool partition keys, role authentication and backend reset guarantees. Can session state, role, prepared statements, temporary objects, advisory locks or authorization context cross client boundaries? Provide exact version and supported test method.
+2. **Restore semantics (D02):** The current clone docs already document that binary restore-to-new-project copies roles, Auth user records (including hashed passwords), Vault encryption root key, selected compute/disk/SSL/network settings, and active external-operation extensions/jobs; Auth settings/API keys, Edge Functions, Realtime, DB settings, integrations, Storage objects and several project settings require manual reconfiguration. Please provide the remaining mode/version-specific matrix for in-place PITR, physical restore, branch with/without data, and failover, including credential/session semantics.
+3. **Scheduled work (D03):** The clone docs and Nov 5, 2026 KB state that binary-copy jobs start before operator intervention and cannot be paused going into restore. Is any supported pre-execution exception/control available for our exact plan/workflow? Confirm the distinction between branch without data, branch with data, physical/PITR restore-to-new-project, and in-place restore. We will independently test that external Production endpoints reject copied jobs before any operator intervention.
+4. **Pooler isolation (D04):** Distinguish hosted shared Supavisor (transaction and session modes) from dedicated PgBouncer (transaction mode only). For the exact endpoint/version used, document pool partitioning, role authentication, backend reset, session-state isolation, prepared statement and session-feature support, and credential revocation behavior.
 5. **Ed25519/COSE (D05):** Which managed PostgreSQL versions and supported extensions provide Ed25519 verification and complete COSE Sign1 verification? Provide function names, versions, algorithm and parser guarantees, role restrictions, upgrade/deprecation policy.
-6. **Recovery principal (D06):** For each restore mode, how are custom login roles, password verifiers, memberships, grants and active sessions handled? How can a revoked/rotated recovery credential be guaranteed not to return after rollback?
-7. **Restore fencing (D07):** Is there a provider-enforced mechanism that invalidates pre-restore authorization or exposes a trustworthy restore epoch/event to an external verifier? If unsupported, explicitly confirm.
+6. **Recovery principal (D06):** For each restore mode, how are custom login roles, password verifiers, memberships, grants, direct sessions, checked-out pooler sessions and idle pooled backends handled? How are revoked credentials prevented from being resurrected or used through an already-authenticated session?
+7. **Restore fencing (D07):** Is there a provider-enforced mechanism that invalidates pre-restore database credentials/sessions, signed authorizations, Auth JWTs, API keys and external API requests, or exposes a trustworthy restore epoch/event to an external verifier? Distinguish Auth settings/API keys from copied Auth user records. If unsupported, explicitly confirm.
 8. **Monotonic generation (D08):** Does Supabase provide a strongly consistent, rollback-independent monotonic generation/epoch authority outside the PostgreSQL restore domain? If yes, provide durability, consistency, failover and audit guarantees. If no, explicitly confirm no suitable managed capability is offered.
-9. **External signing/KMS (D09):** What supported KMS/HSM integrations keep signing private keys non-exportable and inaccessible to database roles and restored clones? Clarify Vault root-key behavior across PITR, clone and branch.
+9. **External signing/KMS (D09):** What supported integrations allow an external KMS/HSM to hold non-exportable signing private keys inaccessible to database roles and restored clones? Distinguish the Supabase Vault encryption root key, decrypted Vault secrets, and independent external signing keys. Clarify any unpublished in-place PITR/root-key behavior.
 
 For each response, please identify the applicable product/plan, PostgreSQL and pooler versions, documented support status, operational prerequisites, failure behavior, and whether the guarantee is contractual/documented or best-effort. Please distinguish confirmed platform behavior from recommendations or generic PostgreSQL behavior.
 
@@ -268,7 +279,22 @@ Production remains **NO-GO** for trust/recovery paths that rely on any unresolve
 
 No Production configuration, credentials, existing migrations, or recovery authorization contracts are changed by this document.
 
-## Current status snapshot
+## C632 independent-review findings and disposition
+
+The following changes address the six findings raised against reviewed HEAD `1117f87d34c8137c383f2fece6fc35e5dc39a36a`. Line numbers refer to this revised file version and are included for fresh review.
+
+| Finding | Revised line | Change |
+|---|---:|---|
+| F1 | 75 | Disposition described in the corresponding dependency section. |
+| F2 | 90 | Disposition described in the corresponding dependency section. |
+| F3 | 176 | Disposition described in the corresponding dependency section. |
+| F4 | 105 | Disposition described in the corresponding dependency section. |
+| F5 | 134 | Disposition described in the corresponding dependency section. |
+| F6 | 120 | Disposition described in the corresponding dependency section. |
+
+Additional evidence baseline and cross-cutting distinctions: lines 25–56. Escalation questions were aligned with the revised D02–D09 scopes.
+
+
 
 | ID | Provider response | Written confirmation required | Internal decision required | Gate |
 |---|---|---|---|---|
