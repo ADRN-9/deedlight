@@ -285,12 +285,12 @@ The following changes address the six findings raised against reviewed HEAD `111
 
 | Finding | Revised lines | Change |
 |---|---:|---|
-| F1 | 75–89 | See the complete dependency section. |
-| F2 | 90–104 | See the complete dependency section. |
-| F3 | 176–190 | See the complete dependency section. |
-| F4 | 105–119 | See the complete dependency section. |
-| F5 | 134–147 | See the complete dependency section. |
-| F6 | 120–133 | See the complete dependency section. |
+| F1 | 25–40, 75–89 | Clone copy facts (roles, Auth records, root key and settings) plus D02 restore matrix. |
+| F2 | 25–40, 90–104 | Published copy/cron behavior plus pre-operator external endpoint rejection criteria in D03. |
+| F3 | 40–44, 176–190 | Vault root key/decrypted-secret semantics plus distinct external KMS/HSM signing custody in D09. |
+| F4 | 47–48, 105–119 | Hosted Supavisor vs dedicated PgBouncer distinction and exact endpoint acceptance in D04. |
+| F5 | 134–161 | D06 credentials, sessions and poolers; D07 signed authorizations, JWT/API keys and external API replay. |
+| F6 | 51, 120–133 | Correct pgsodium status to pending deprecation and clarify Vault independence. |
 
 Additional evidence baseline and cross-cutting distinctions: lines 25–56. Escalation questions were aligned with the revised D02–D09 scopes.
 
