@@ -1,0 +1,26 @@
+{
+  "license": "SIL Open Font License 1.1",
+  "licensePath": "public/fonts/OFL.txt",
+  "fonts": [
+    {
+      "family": "Fraunces",
+      "file": "fraunces-latin-variable.woff2",
+      "weight": "100 900",
+      "subset": "latin",
+      "byteLength": 36620,
+      "sha256": "7f9d191d999336d3b9790afa72e1358e50a13b06d4f289341e92a311967a80f9",
+      "source": "https://fonts.gstatic.com/s/fraunces/v38/6NUu8FyLNQOQZAnv9bYEvDiIdE9Ea92uemAk_WBq8U_9v0c2Wa0K7iN7hzFUPJH58nib14c7qv8.woff2",
+      "licenseSource": "https://raw.githubusercontent.com/google/fonts/581699fcc0df7715a0f944e28b1a18d38e4aad62/ofl/fraunces/OFL.txt"
+    },
+    {
+      "family": "Manrope",
+      "file": "manrope-latin-variable.woff2",
+      "weight": "200 800",
+      "subset": "latin",
+      "byteLength": 24532,
+      "sha256": "8c2def024c1bf31aacf3624ae3c4d701269b4ec3dc765c04830839f0d36b2d9e",
+      "source": "https://fonts.gstatic.com/s/manrope/v23/xn7gYHE41ni1AdIRggexSg.woff2",
+      "licenseSource": "https://raw.githubusercontent.com/google/fonts/16c2976c68c3137c09c69c8e9d3deada699d157e/ofl/manrope/OFL.txt"
+    }
+  ]
+}

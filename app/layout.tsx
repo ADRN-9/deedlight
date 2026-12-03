@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Fraunces, Manrope } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 import { GlobalInteractionFeedback } from "@/components/ui/global-interaction-feedback";
 import { AdminFloatingLink } from "@/components/layout/admin-floating-link";
@@ -7,14 +7,20 @@ import { Footer } from "@/components/layout/footer";
 import { MobileNav } from "@/components/layout/mobile-nav";
 import { PublicHeader } from "@/components/layout/public-header";
 
-const fraunces = Fraunces({
-  subsets: ["latin"],
+const fraunces = localFont({
+  src: "./fonts/fraunces-latin-variable.woff2",
+  weight: "100 900",
+  style: "normal",
+  adjustFontFallback: "Times New Roman",
   variable: "--font-heading",
   display: "swap"
 });
 
-const manrope = Manrope({
-  subsets: ["latin"],
+const manrope = localFont({
+  src: "./fonts/manrope-latin-variable.woff2",
+  weight: "200 800",
+  style: "normal",
+  adjustFontFallback: "Arial",
   variable: "--font-body",
   display: "swap"
 });
