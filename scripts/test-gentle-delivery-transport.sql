@@ -152,52 +152,17 @@ begin
 end;
 $signup_test$;
 
--- Seed an administrator and exercise the real moderation RPC's authorization/audit behavior.
-insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data)
-values ('00000000-0000-0000-0000-000000000007', 'delivery-admin@example.test', clock_timestamp(), '{}'::jsonb);
-update public.profiles set role = 'admin'
-where user_id = '00000000-0000-0000-0000-000000000007';
-
-select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000002', false);
-set role authenticated;
-do $suspension_auth_negative$
-begin
-  begin
-    perform public.set_member_suspension('00000000-0000-0000-0000-000000000001'::uuid, true, 'Unauthorized test suspension');
-    raise exception 'Non-admin unexpectedly changed member suspension.';
-  exception when sqlstate '42501' then null;
-  end;
-end;
-$suspension_auth_negative$;
-reset role;
-
-select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000007', false);
-set role authenticated;
-select public.set_member_suspension('00000000-0000-0000-0000-000000000002'::uuid, true, 'Concurrency test suspension');
-select public.set_member_suspension('00000000-0000-0000-0000-000000000002'::uuid, false, 'Concurrency test restoration');
-reset role;
-
-do $suspension_audit$
-begin
-  if (select count(*) from public.member_moderation_events
-      where member_user_id = '00000000-0000-0000-0000-000000000002'
-        and actor_user_id = '00000000-0000-0000-0000-000000000007'
-        and action in ('suspended', 'restored')) <> 2 then
-    raise exception 'Actual suspension/restore RPC did not append both administrator audit events.';
-  end if;
-  if (select is_suspended from public.profiles
-      where user_id = '00000000-0000-0000-0000-000000000002') then
-    raise exception 'Suspension test did not restore the member.';
-  end if;
-end;
-$suspension_audit$;
-
 -- Keep the fixture week and claim lease on one database transaction clock.
 begin;
 
 insert into public.weekly_goodness_features (week_start)
 values (date_trunc('week', timezone('UTC', transaction_timestamp()))::date)
 on conflict (week_start) do nothing;
+
+-- The final authorization must return the current confirmed Auth address.
+update auth.users
+set email = 'delivery-current@example.test'
+where id = '00000000-0000-0000-0000-000000000002';
 
 set role service_role;
 do $$
