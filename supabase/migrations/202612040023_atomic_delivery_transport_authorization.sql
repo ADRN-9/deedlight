@@ -1,6 +1,7 @@
 -- Atomic delivery transport authorization.
 -- Serializes the final send decision with consent and suspension mutations.
--- Lock order for member-scoped delivery operations: profile -> preference -> ledger.
+-- Lock order: auth.users -> profile -> preference -> ledger.
+-- Auth-user locking comes first because Auth UPDATE triggers may lock profiles.
 
 begin;
 
@@ -304,6 +305,8 @@ declare
   v_authorized boolean := false;
   v_now timestamptz;
   v_started_at timestamptz;
+  v_recipient_email text;
+  v_recipient_confirmed boolean := false;
 begin
   if p_job_id is null or p_claim_token is null then
     raise exception 'A job ID and claim token are required.' using errcode = '22023';
@@ -319,7 +322,19 @@ begin
     raise exception 'Delivery claim is not authorized.' using errcode = '42501';
   end if;
 
-  -- Canonical lock order: profile -> kind-specific preference -> ledger.
+  -- Auth UPDATE/INSERT triggers acquire auth.users before profile. Lock it first
+  -- to avoid inversion with those triggers and bind the current confirmed address.
+  select nullif(btrim(u.email), ''), u.email_confirmed_at is not null
+  into v_recipient_email, v_recipient_confirmed
+  from auth.users u
+  where u.id = v_user_id
+  for share;
+
+  if not found then
+    raise exception 'Delivery recipient is unavailable.' using errcode = '42501';
+  end if;
+
+  -- Canonical member lock order remains profile -> preference -> ledger.
   select p.*
   into v_profile
   from public.profiles p
@@ -372,6 +387,8 @@ begin
   if v_kind = 'daily_reminder' then
     v_authorized :=
       v_has_daily
+      and v_recipient_confirmed
+      and v_recipient_email is not null
       and not v_profile.is_suspended
       and v_daily.daily_enabled
       and exists (
@@ -390,16 +407,11 @@ begin
   else
     v_authorized :=
       v_has_newsletter
+      and v_recipient_confirmed
+      and v_recipient_email is not null
       and not v_profile.is_suspended
       and v_newsletter.weekly_enabled
       and v_newsletter.consented_at is not null
-      and exists (
-        select 1
-        from auth.users u
-        where u.id = v_user_id
-          and u.email_confirmed_at is not null
-          and nullif(btrim(u.email), '') is not null
-      )
       and exists (
         select 1
         from public.weekly_goodness_features f
@@ -452,7 +464,8 @@ begin
 
   return jsonb_build_object(
     'outcome', 'started',
-    'transport_started_at', v_started_at
+    'transport_started_at', v_started_at,
+    'recipient_email', v_recipient_email
   );
 end;
 $$;

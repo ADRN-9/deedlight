@@ -44,15 +44,20 @@ The runtime contract is:
 ```text
 enqueue
 → claim
-→ authorize current consent/suspension
-→ resolve recipient from Supabase Auth
-→ authorize again
-→ begin transport/idempotency window
+→ preflight authorization
+→ atomic begin-transport authorization (lock auth.users → profile → preference → ledger)
+→ bind current confirmed recipient returned by the database
 → provider send
 → mark sent, retry, or mark failed
 ```
 
-The second authorization is deliberate: recipient lookup must happen only after authorization, while a consent or suspension change during that lookup must still prevent the external send.
+The final `begin_delivery_transport` RPC is the authorization linearization point. It locks the Auth user row first (matching Auth's row-update trigger ordering), then locks profile → the relevant preference → ledger. It validates the live claim, current consent, suspension state, and current confirmed email in that transaction. The RPC returns the exact recipient address bound to that authorization; the worker must not independently resolve or substitute an address.
+
+The database transaction commit makes that send authorization irrevocable for that logical attempt. Consent revocation, suspension, or email changes that commit before the RPC obtains its locks are observed and cancel the attempt. Changes that commit after the authorization transaction commits do not retroactively revoke an already-authorized external request; the provider call uses the address captured at the linearization point. If the RPC reports an error or has an ambiguous commit outcome, the worker fails closed and does not call the provider.
+
+## Database transport-start outcomes
+
+The TypeScript boundary explicitly represents `started`, `cancelled`, and `failed`. A confirmed PostgreSQL `40P01` deadlock is retried once because PostgreSQL guarantees that transaction was rolled back. Other database/network errors are not blindly retried: their commit outcome may be ambiguous, so no provider call is made.
 
 ## Retry and idempotency rules
 
