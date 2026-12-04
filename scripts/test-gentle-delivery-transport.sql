@@ -282,6 +282,10 @@ begin
     raise exception 'Transport test delivery was unexpectedly unauthorized.';
   end if;
 
+  update auth.users
+  set email = 'delivery-current@example.test'
+  where id = '00000000-0000-0000-0000-000000000002';
+
   v_start_result := public.begin_delivery_transport(v_id, v_token);
   if v_start_result->>'outcome' <> 'started'
      or jsonb_typeof(v_start_result->'transport_started_at') <> 'string'

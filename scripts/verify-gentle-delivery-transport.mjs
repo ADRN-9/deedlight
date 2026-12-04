@@ -86,8 +86,13 @@ expect(resend.includes("https://api.resend.com/emails"), "provider endpoint must
 expect(resend.includes("AbortSignal.timeout"), "provider call must have a bounded timeout");
 expect(resend.includes("provider_ambiguous_response"), "ambiguous success must fail safely");
 expect(runner.includes("provider_idempotency_window_expired"), "provider idempotency horizon must be enforced");
-expect((runner.match(/gateway\.authorize\(job\)/g) ?? []).length >= 2, "authorization must be checked again immediately before transport");
-expect(runtime.includes("auth.admin.getUserById"), "recipient must be resolved from Supabase Auth at send time");
+expect((runner.match(/gateway\\.authorize\\(job\\)/g) ?? []).length >= 1, "preflight authorization must remain present");
+expect(runner.includes("gateway.beginTransport(job)"), "final authorization must use atomic transport start");
+expect(atomicMigration.includes("for share;"), "recipient identity must be locked with the Auth user row");
+expect(atomicMigration.includes("'recipient_email', v_recipient_email"), "atomic transport start must return the bound recipient");
+expect(runtime.includes("result.recipient_email"), "runtime must use the atomically bound recipient");
+expect(runtime.includes('error.code === "40P01"'), "confirmed deadlocks must receive bounded retry");
+expect(runner.includes('transportStart.outcome === "failed"'), "failed authorization must stop provider invocation");
 expect(!runtime.includes("NEXT_PUBLIC_SUPABASE_URL"), "service-role runtime must not use public Supabase config");
 
 expect(!message.match(/reflection|saved light|journey content|offering body/i), "transport template must not include private member content");
