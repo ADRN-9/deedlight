@@ -84,16 +84,26 @@ export class SupabaseDeliveryRuntime implements DeliveryGateway, DeliveryRecipie
     return data;
   }
 
-  async beginTransport(job: ClaimedDeliveryJob): Promise<Date> {
+  async beginTransport(job: ClaimedDeliveryJob) {
     const { data, error } = await this.client.rpc("begin_delivery_transport", {
       p_job_id: job.jobId,
       p_claim_token: job.claimToken,
     });
-    if (error || typeof data !== "string") fail("begin transport");
+    if (error || !data || typeof data !== "object" || Array.isArray(data)) {
+      fail("begin transport");
+    }
 
-    const startedAt = new Date(data);
+    const result = data as Record<string, unknown>;
+    if (result.outcome === "cancelled") {
+      return { outcome: "cancelled" as const };
+    }
+    if (result.outcome !== "started" || typeof result.transport_started_at !== "string") {
+      fail("parse transport start result");
+    }
+
+    const startedAt = new Date(result.transport_started_at);
     if (Number.isNaN(startedAt.getTime())) fail("parse transport timestamp");
-    return startedAt;
+    return { outcome: "started" as const, startedAt };
   }
 
   async markSent(job: ClaimedDeliveryJob, providerResultId: string): Promise<void> {

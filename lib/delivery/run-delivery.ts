@@ -45,7 +45,12 @@ export async function processClaimedDelivery(input: {
     return "cancelled";
   }
 
-  const firstTransportAt = await gateway.beginTransport(job);
+  const transportStart = await gateway.beginTransport(job);
+  if (transportStart.outcome === "cancelled") {
+    return "cancelled";
+  }
+
+  const firstTransportAt = transportStart.startedAt;
   const decisionNow = clock();
   const elapsed = Math.max(
     0,

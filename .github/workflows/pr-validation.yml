@@ -230,6 +230,11 @@ jobs:
             --dbname deedlight_transport_test \
             --file scripts/test-gentle-delivery-transport.sql
 
+      - name: Run atomic delivery authorization concurrency tests
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/deedlight_transport_test
+        run: bash scripts/test-atomic-delivery-transport-concurrency.sh
+
   auth_pgcrypto_database_behavior:
     runs-on: ubuntu-latest
     timeout-minutes: 10

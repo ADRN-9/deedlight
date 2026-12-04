@@ -3,7 +3,21 @@
 \ir test-delivery-reliability-terminals.sql
 \ir ../supabase/migrations/202609230021_gentle_delivery_transport.sql
 
-do $$
+-- The reduced disposable fixture does not install Sprint 11.3 invitation tables.
+create or replace function public.record_invitation_acceptance(
+  p_invited_user_id uuid,
+  p_code text
+)
+returns boolean
+language sql
+security definer
+as $invitation_fixture$
+  select false;
+$invitation_fixture$;
+
+\ir ../supabase/migrations/202612040023_atomic_delivery_transport_authorization.sql
+
+do $initial_transport_test$
 begin
   if not exists (
     select 1 from information_schema.columns
@@ -36,6 +50,21 @@ begin
      or has_schema_privilege('anon', 'public', 'CREATE')
      or has_schema_privilege('authenticated', 'public', 'CREATE') then
     raise exception 'Delivery schema permissions are not least-privilege.';
+  end if;
+
+  if has_table_privilege('service_role', 'public.daily_reminder_preferences', 'INSERT')
+     or has_table_privilege('service_role', 'public.daily_reminder_preferences', 'UPDATE')
+     or has_table_privilege('service_role', 'public.daily_reminder_preferences', 'DELETE')
+     or has_table_privilege('service_role', 'public.newsletter_preferences', 'INSERT')
+     or has_table_privilege('service_role', 'public.newsletter_preferences', 'UPDATE')
+     or has_table_privilege('service_role', 'public.newsletter_preferences', 'DELETE') then
+    raise exception 'Service role must not directly mutate private preference tables.';
+  end if;
+
+  if has_table_privilege('authenticated', 'public.newsletter_preferences', 'INSERT')
+     or has_table_privilege('authenticated', 'public.newsletter_preferences', 'UPDATE')
+     or has_table_privilege('authenticated', 'public.newsletter_preferences', 'DELETE') then
+    raise exception 'Authenticated role must not directly mutate newsletter preferences.';
   end if;
 
   if not exists (
@@ -72,7 +101,56 @@ begin
     raise exception 'Delivery claim/authorization/transport functions must remain SECURITY DEFINER and owned by the migration executor.';
   end if;
 end;
-$$;
+$initial_transport_test$;
+
+-- Exercise the signup trigger's canonical profile -> newsletter-preference order.
+alter table auth.users
+  add column if not exists raw_user_meta_data jsonb not null default '{}'::jsonb;
+
+create or replace function public.test_atomic_signup_profile()
+returns trigger
+language plpgsql
+as $signup$
+begin
+  insert into public.profiles (user_id, is_suspended)
+  values (new.id, false);
+  return new;
+end;
+$signup$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+after insert on auth.users
+for each row execute function public.test_atomic_signup_profile();
+
+drop trigger if exists on_auth_user_growth_insert on auth.users;
+create trigger on_auth_user_growth_insert
+after insert on auth.users
+for each row execute function public.handle_growth_signup();
+
+insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data)
+values (
+  '00000000-0000-0000-0000-000000000006',
+  'signup-atomic@example.test',
+  null,
+  '{"newsletter_weekly_opt_in": true}'::jsonb
+);
+
+do $signup_test$
+begin
+  if not exists (
+    select 1
+    from public.profiles p
+    join public.newsletter_preferences np on np.user_id = p.user_id
+    where p.user_id = '00000000-0000-0000-0000-000000000006'
+      and np.weekly_enabled = true
+      and np.consented_at is not null
+      and np.consent_source = 'signup'
+  ) then
+    raise exception 'Signup did not create the explicitly opted-in newsletter preference.';
+  end if;
+end;
+$signup_test$;
 
 -- Keep the fixture week and claim lease on one database transaction clock.
 begin;
@@ -97,6 +175,7 @@ declare
   v_wrong_token uuid;
   v_started_1 timestamptz;
   v_started_2 timestamptz;
+  v_start_result jsonb;
 begin
   if current_user <> 'service_role' then
     raise exception 'Delivery transport test must execute as service_role, got %.', current_user;
@@ -163,8 +242,18 @@ begin
     raise exception 'Transport test delivery was unexpectedly unauthorized.';
   end if;
 
-  v_started_1 := public.begin_delivery_transport(v_id, v_token);
-  v_started_2 := public.begin_delivery_transport(v_id, v_token);
+  v_start_result := public.begin_delivery_transport(v_id, v_token);
+  if v_start_result->>'outcome' <> 'started'
+     or jsonb_typeof(v_start_result->'transport_started_at') <> 'string' then
+    raise exception 'Valid authorization did not produce an explicit started outcome: %.', v_start_result;
+  end if;
+  v_started_1 := (v_start_result->>'transport_started_at')::timestamptz;
+
+  v_start_result := public.begin_delivery_transport(v_id, v_token);
+  if v_start_result->>'outcome' <> 'started' then
+    raise exception 'Idempotent transport retry did not remain started: %.', v_start_result;
+  end if;
+  v_started_2 := (v_start_result->>'transport_started_at')::timestamptz;
 
   if v_started_1 is null or v_started_2 is distinct from v_started_1 then
     raise exception 'Transport start timestamp is not stable across retries.';

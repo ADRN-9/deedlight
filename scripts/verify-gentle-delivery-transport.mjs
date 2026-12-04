@@ -13,6 +13,8 @@ const expect = (condition, message) => {
 };
 
 const migration = read("supabase/migrations/202609230021_gentle_delivery_transport.sql");
+const atomicMigration = read("supabase/migrations/202612040023_atomic_delivery_transport_authorization.sql");
+const moderationMigration = read("supabase/migrations/202608100011_sprint9_3_moderation_aware_members.sql");
 const aggregate = read("supabase/run_in_sql_editor_all.sql");
 const config = read("lib/delivery/config.ts");
 const resend = read("lib/delivery/resend-transport.ts");
@@ -27,6 +29,43 @@ expect(
   aggregate.includes(migration.trim()),
   "migration 021 must be mirrored verbatim in run_in_sql_editor_all.sql",
 );
+
+expect(
+  aggregate.includes(atomicMigration.trim()),
+  "migration 023 must be mirrored verbatim in run_in_sql_editor_all.sql",
+);
+
+const profileLock = atomicMigration.indexOf("from public.profiles p\n  where p.user_id = v_user_id\n  for update;");
+const preferenceLock = atomicMigration.indexOf("from public.newsletter_preferences np\n    where np.user_id = v_user_id\n    for update;");
+const ledgerLock = atomicMigration.indexOf("from public.delivery_ledger dl\n  where dl.id = p_job_id\n  for update;");
+const leaseClock = atomicMigration.indexOf("v_now := clock_timestamp();", ledgerLock);
+expect(profileLock >= 0 && preferenceLock > profileLock && ledgerLock > preferenceLock,
+  "atomic transport must lock profile, preference, then ledger");
+expect(leaseClock > ledgerLock, "claim expiry must use clock_timestamp after all row locks");
+expect(
+  atomicMigration.includes("to_regprocedure('public.record_invitation_acceptance(uuid,text)') is null"),
+  "migration must fail closed if the signup invitation dependency is missing",
+);
+expect(atomicMigration.includes("from public, anon, authenticated, service_role;"),
+  "preference direct-write privileges must be revoked");
+expect(runner.includes('transportStart.outcome === "cancelled"'),
+  "runner must stop before sending on atomic cancellation");
+expect(runtime.includes('result.outcome === "cancelled"'),
+  "runtime must parse the explicit cancelled transport outcome");
+
+const signupProfileLock = atomicMigration.indexOf("from public.profiles p\n  where p.user_id = new.id\n  for update;");
+const signupPreferenceLock = atomicMigration.indexOf("from public.newsletter_preferences np\n    where np.user_id = new.id\n    for update;");
+expect(signupProfileLock >= 0 && signupPreferenceLock > signupProfileLock,
+  "signup-trigger writes must lock profile before newsletter preference");
+expect(atomicMigration.includes("revoke all privileges\non table public.daily_reminder_preferences\nfrom public, anon, authenticated, service_role;"),
+  "daily preference direct-write grants must be closed");
+expect(atomicMigration.includes("revoke all privileges\non table public.newsletter_preferences\nfrom public, anon, authenticated, service_role;"),
+  "newsletter preference direct-write grants must be closed");
+expect(
+  /function public\.set_member_suspension[\s\S]*?from public\.profiles p[\s\S]*?for update/i.test(moderationMigration),
+  "suspension and restoration must retain the profile-row serialization lock",
+);
+
 
 for (const fn of ["begin_delivery_transport", "enqueue_current_weekly_goodness_if_curated"]) {
   expect(migration.includes(`function public.${fn}`), `${fn} is missing`);

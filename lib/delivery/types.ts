@@ -18,9 +18,13 @@ export type DeliveryTransportOutcome =
   | { status: "temporary_failure"; errorCode: string }
   | { status: "permanent_failure"; errorCode: string };
 
+export type DeliveryTransportStart =
+  | { outcome: "started"; startedAt: Date }
+  | { outcome: "cancelled" };
+
 export interface DeliveryGateway {
   authorize(job: ClaimedDeliveryJob): Promise<boolean>;
-  beginTransport(job: ClaimedDeliveryJob): Promise<Date>;
+  beginTransport(job: ClaimedDeliveryJob): Promise<DeliveryTransportStart>;
   markSent(job: ClaimedDeliveryJob, providerResultId: string): Promise<void>;
   markFailed(job: ClaimedDeliveryJob, errorCode: string): Promise<void>;
   retry(job: ClaimedDeliveryJob, retryAt: Date, errorCode: string): Promise<void>;

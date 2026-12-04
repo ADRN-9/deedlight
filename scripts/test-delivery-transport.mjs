@@ -55,7 +55,10 @@ function fakeGateway(options = {}) {
       },
       async beginTransport() {
         events.push("begin");
-        return options.firstTransportAt ?? new Date(fixedNow);
+        return options.transportStart ?? {
+          outcome: "started",
+          startedAt: options.firstTransportAt ?? new Date(fixedNow),
+        };
       },
       async markSent(_job, id) {
         events.push(`sent:${id}`);
@@ -175,6 +178,23 @@ test("revocation after recipient lookup is checked again immediately before tran
   assert.equal(result, "cancelled");
   assert.equal(sent, false);
   assert.deepEqual(events, ["authorize", "authorize"]);
+});
+
+test("atomic transport cancellation prevents the external send", async () => {
+  const { gateway, events } = fakeGateway({
+    transportStart: { outcome: "cancelled" },
+  });
+  let sent = false;
+  const result = await processClaimedDelivery({
+    job,
+    gateway,
+    recipientResolver: { async resolve() { return { email: "a@b.com" }; } },
+    transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } },
+    clock: fixedClock,
+  });
+  assert.equal(result, "cancelled");
+  assert.equal(sent, false);
+  assert.deepEqual(events, ["authorize", "authorize", "begin"]);
 });
 
 test("temporary provider failure requeues while permanent failure terminates", async () => {
