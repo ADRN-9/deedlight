@@ -58,6 +58,7 @@ function fakeGateway(options = {}) {
         return options.transportStart ?? {
           outcome: "started",
           startedAt: options.firstTransportAt ?? new Date(fixedNow),
+          recipientEmail: "a@b.com",
         };
       },
       async markSent(_job, id) {
@@ -120,6 +121,31 @@ test("Resend transport uses stable idempotency and generic daily content", async
   assert.doesNotMatch(payload.text, new RegExp(job.userId));
 });
 
+test("concurrent Resend idempotency requests reuse the same key and payload", async () => {
+  const calls = [];
+  let firstCompleted = false;
+  const transport = createResendTransport(
+    { apiKey: "re_test", fromEmail: "Deedlight <hello@example.com>", siteOrigin: "https://deedlight.example" },
+    async (_url, init) => {
+      calls.push({ key: init.headers["Idempotency-Key"], body: init.body });
+      if (!firstCompleted) {
+        firstCompleted = true;
+        return new Response(JSON.stringify({ id: "provider-concurrent" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ name: "concurrent_idempotent_requests" }), { status: 409 });
+    },
+  );
+  const results = await Promise.all([
+    transport.send(job, { email: "bound@example.com" }),
+    transport.send(job, { email: "bound@example.com" }),
+  ]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].key, calls[1].key);
+  assert.equal(calls[0].body, calls[1].body);
+  assert(results.some((result) => result.status === "sent"));
+  assert(results.some((result) => result.status === "temporary_failure" && result.errorCode === "provider_idempotency_in_progress"));
+});
+
 test("weekly transport uses the weekly preference route and a distinct idempotency key", async () => {
   let captured;
   const transport = createResendTransport(
@@ -148,53 +174,31 @@ test("Resend transport classifies retryable, permanent and ambiguous responses",
   assert.deepEqual(await malformed.send(job, { email: "a@b.com" }), { status: "temporary_failure", errorCode: "provider_ambiguous_response" });
 });
 
-test("revocation before recipient lookup prevents transport", async () => {
+test("failed pre-authorization prevents provider invocation", async () => {
   const { gateway, events } = fakeGateway({ authorizations: [false] });
-  let resolved = false;
   let sent = false;
-  const result = await processClaimedDelivery({
-    job,
-    gateway,
-    recipientResolver: { async resolve() { resolved = true; return { email: "a@b.com" }; } },
-    transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } },
-    clock: fixedClock,
-  });
+  const result = await processClaimedDelivery({ job, gateway, transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } }, clock: fixedClock });
   assert.equal(result, "cancelled");
-  assert.equal(resolved, false);
   assert.equal(sent, false);
   assert.deepEqual(events, ["authorize"]);
 });
 
-test("revocation after recipient lookup is checked again immediately before transport", async () => {
-  const { gateway, events } = fakeGateway({ authorizations: [true, false] });
+test("atomic cancellation after pre-authorization prevents provider invocation", async () => {
+  const { gateway, events } = fakeGateway({ transportStart: { outcome: "cancelled" } });
   let sent = false;
-  const result = await processClaimedDelivery({
-    job,
-    gateway,
-    recipientResolver: { async resolve() { return { email: "a@b.com" }; } },
-    transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } },
-    clock: fixedClock,
-  });
+  const result = await processClaimedDelivery({ job, gateway, transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } }, clock: fixedClock });
   assert.equal(result, "cancelled");
   assert.equal(sent, false);
-  assert.deepEqual(events, ["authorize", "authorize"]);
+  assert.deepEqual(events, ["authorize", "begin"]);
 });
 
-test("atomic transport cancellation prevents the external send", async () => {
-  const { gateway, events } = fakeGateway({
-    transportStart: { outcome: "cancelled" },
-  });
+test("failed atomic authorization never invokes provider", async () => {
+  const { gateway, events } = fakeGateway({ transportStart: { outcome: "failed", errorCode: "database_deadlock" } });
   let sent = false;
-  const result = await processClaimedDelivery({
-    job,
-    gateway,
-    recipientResolver: { async resolve() { return { email: "a@b.com" }; } },
-    transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } },
-    clock: fixedClock,
-  });
-  assert.equal(result, "cancelled");
+  const result = await processClaimedDelivery({ job, gateway, transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } }, clock: fixedClock });
+  assert.equal(result, "failed");
   assert.equal(sent, false);
-  assert.deepEqual(events, ["authorize", "authorize", "begin"]);
+  assert.deepEqual(events, ["authorize", "begin"]);
 });
 
 test("temporary provider failure requeues while permanent failure terminates", async () => {
@@ -203,7 +207,6 @@ test("temporary provider failure requeues while permanent failure terminates", a
     const result = await processClaimedDelivery({
       job,
       gateway,
-      recipientResolver: { async resolve() { return { email: "a@b.com" }; } },
       transport: { async send() { return { status: "temporary_failure", errorCode: "provider_http_503" }; } },
       clock: fixedClock,
     });
@@ -215,7 +218,6 @@ test("temporary provider failure requeues while permanent failure terminates", a
     const result = await processClaimedDelivery({
       job,
       gateway,
-      recipientResolver: { async resolve() { return { email: "a@b.com" }; } },
       transport: { async send() { return { status: "permanent_failure", errorCode: "provider_http_400" }; } },
       clock: fixedClock,
     });
@@ -231,7 +233,6 @@ test("small database/worker clock skew does not fail a new transport attempt", a
   const result = await processClaimedDelivery({
     job,
     gateway,
-    recipientResolver: { async resolve() { return { email: "a@b.com" }; } },
     transport: { async send() { return { status: "sent", providerResultId: "clock-safe" }; } },
     clock: fixedClock,
   });
@@ -245,7 +246,6 @@ test("ambiguous delivery older than the provider safety window never sends again
   const result = await processClaimedDelivery({
     job,
     gateway,
-    recipientResolver: { async resolve() { return { email: "a@b.com" }; } },
     transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } },
     clock: fixedClock,
   });

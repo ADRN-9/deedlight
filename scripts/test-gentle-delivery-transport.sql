@@ -152,6 +152,46 @@ begin
 end;
 $signup_test$;
 
+-- Seed an administrator and exercise the real moderation RPC's authorization/audit behavior.
+insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data)
+values ('00000000-0000-0000-0000-000000000007', 'delivery-admin@example.test', clock_timestamp(), '{}'::jsonb);
+update public.profiles set role = 'admin'
+where user_id = '00000000-0000-0000-0000-000000000007';
+
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000002', false);
+set role authenticated;
+do $suspension_auth_negative$
+begin
+  begin
+    perform public.set_member_suspension('00000000-0000-0000-0000-000000000001'::uuid, true, 'Unauthorized test suspension');
+    raise exception 'Non-admin unexpectedly changed member suspension.';
+  exception when sqlstate '42501' then null;
+  end;
+end;
+$suspension_auth_negative$;
+reset role;
+
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000007', false);
+set role authenticated;
+select public.set_member_suspension('00000000-0000-0000-0000-000000000002'::uuid, true, 'Concurrency test suspension');
+select public.set_member_suspension('00000000-0000-0000-0000-000000000002'::uuid, false, 'Concurrency test restoration');
+reset role;
+
+do $suspension_audit$
+begin
+  if (select count(*) from public.member_moderation_events
+      where member_user_id = '00000000-0000-0000-0000-000000000002'
+        and actor_user_id = '00000000-0000-0000-0000-000000000007'
+        and action in ('suspended', 'restored')) <> 2 then
+    raise exception 'Actual suspension/restore RPC did not append both administrator audit events.';
+  end if;
+  if (select is_suspended from public.profiles
+      where user_id = '00000000-0000-0000-0000-000000000002') then
+    raise exception 'Suspension test did not restore the member.';
+  end if;
+end;
+$suspension_audit$;
+
 -- Keep the fixture week and claim lease on one database transaction clock.
 begin;
 
@@ -244,7 +284,10 @@ begin
 
   v_start_result := public.begin_delivery_transport(v_id, v_token);
   if v_start_result->>'outcome' <> 'started'
-     or jsonb_typeof(v_start_result->'transport_started_at') <> 'string' then
+     or jsonb_typeof(v_start_result->'transport_started_at') <> 'string'
+     or v_start_result->>'recipient_email' is distinct from (
+       select email from auth.users where id = '00000000-0000-0000-0000-000000000002'
+     ) then
     raise exception 'Valid authorization did not produce an explicit started outcome: %.', v_start_result;
   end if;
   v_started_1 := (v_start_result->>'transport_started_at')::timestamptz;

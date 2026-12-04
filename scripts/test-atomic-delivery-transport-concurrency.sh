@@ -9,6 +9,7 @@ command -v psql >/dev/null 2>&1 || {
 
 readonly USER_ID="00000000-0000-0000-0000-000000000002"
 readonly DAILY_USER_ID="00000000-0000-0000-0000-000000000001"
+readonly ADMIN_USER_ID="00000000-0000-0000-0000-000000000007"
 readonly PSQL=(psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1)
 readonly TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -141,9 +142,14 @@ suspend_member_while_holding_lock() {
   local output="$1"
   run_sql >"$output" 2>&1 <<SQL
 begin;
-update public.profiles
-set is_suspended = true
-where user_id = '${USER_ID}'::uuid;
+select set_config('request.jwt.claim.sub', '${ADMIN_USER_ID}', true);
+set local role authenticated;
+select public.set_member_suspension(
+  '${USER_ID}'::uuid,
+  true,
+  'Concurrency harness suspension'
+);
+reset role;
 select pg_sleep(1.5);
 commit;
 SQL
