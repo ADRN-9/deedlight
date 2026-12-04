@@ -327,3 +327,68 @@ select jsonb_build_object(
   'transport_started_jobs', count(*) filter (where transport_started_at is not null)
 ) as gentle_delivery_transport_behavior
 from public.delivery_ledger;
+
+-- Concurrency-only fixtures. This file runs only against disposable PostgreSQL.
+alter table public.profiles
+  add column if not exists role text not null default 'member';
+
+create table if not exists public.member_moderation_events (
+  id uuid primary key default gen_random_uuid(),
+  member_user_id uuid not null references auth.users(id) on delete cascade,
+  actor_user_id uuid references auth.users(id) on delete set null,
+  action text not null check (action in ('suspended', 'restored')),
+  reason text not null check (char_length(reason) between 8 and 500),
+  created_at timestamptz not null default clock_timestamp()
+);
+
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, auth, pg_temp
+as $is_admin$
+  select exists (
+    select 1 from public.profiles p
+    where p.user_id = auth.uid()
+      and p.role = 'admin'
+      and not p.is_suspended
+  );
+$is_admin$;
+
+insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data)
+values ('00000000-0000-0000-0000-000000000007', 'delivery-admin@example.test', clock_timestamp(), '{}'::jsonb)
+on conflict (id) do update
+set email = excluded.email, email_confirmed_at = excluded.email_confirmed_at;
+
+insert into public.profiles (user_id, is_suspended, role)
+values ('00000000-0000-0000-0000-000000000007', false, 'admin')
+on conflict (user_id) do update set role = 'admin', is_suspended = false;
+
+create table if not exists public.deedlight_test_barriers (
+  barrier_name text primary key,
+  released boolean not null default false
+);
+
+create or replace function public.test_wait_for_barrier(p_name text)
+returns void
+language plpgsql
+volatile
+set search_path = public, pg_temp
+as $barrier$
+declare
+  v_released boolean;
+  v_deadline timestamptz := clock_timestamp() + interval '45 seconds';
+begin
+  loop
+    select b.released into v_released
+    from public.deedlight_test_barriers b
+    where b.barrier_name = p_name;
+    if coalesce(v_released, false) then return; end if;
+    if clock_timestamp() >= v_deadline then
+      raise exception 'Timed out waiting for test barrier %.', p_name;
+    end if;
+    perform pg_sleep(0.025);
+  end loop;
+end;
+$barrier$;

@@ -4,6 +4,7 @@ import test from "node:test";
 import { parseDeliveryRuntimeConfig } from "../lib/delivery/config.ts";
 import { createResendTransport } from "../lib/delivery/resend-transport.ts";
 import { processClaimedDelivery } from "../lib/delivery/run-delivery.ts";
+import { SupabaseDeliveryRuntime } from "../lib/delivery/supabase-runtime.ts";
 import {
   DAILY_DELIVERY_CRON,
   runScheduledDelivery,
@@ -252,4 +253,47 @@ test("ambiguous delivery older than the provider safety window never sends again
   assert.equal(result, "failed");
   assert.equal(sent, false);
   assert(events.includes("failed:provider_idempotency_window_expired"));
+});
+
+
+test("Supabase runtime retries one confirmed 40P01 and returns the bound recipient", async () => {
+  let calls = 0;
+  const client = {
+    async rpc(name, args) {
+      assert.equal(name, "begin_delivery_transport");
+      assert.equal(args.p_job_id, job.jobId);
+      calls += 1;
+      if (calls === 1) return { data: null, error: { code: "40P01" } };
+      return {
+        data: {
+          outcome: "started",
+          transport_started_at: "2026-09-23T20:00:00.000Z",
+          recipient_email: "bound-current@example.test",
+        },
+        error: null,
+      };
+    },
+  };
+  const runtime = new SupabaseDeliveryRuntime(client);
+  assert.deepEqual(await runtime.beginTransport(job), {
+    outcome: "started",
+    startedAt: new Date("2026-09-23T20:00:00.000Z"),
+    recipientEmail: "bound-current@example.test",
+  });
+  assert.equal(calls, 2);
+});
+
+test("Supabase runtime bounds repeated 40P01 and fails closed without a provider recipient", async () => {
+  let calls = 0;
+  const runtime = new SupabaseDeliveryRuntime({
+    async rpc() {
+      calls += 1;
+      return { data: null, error: { code: "40P01" } };
+    },
+  });
+  assert.deepEqual(await runtime.beginTransport(job), {
+    outcome: "failed",
+    errorCode: "database_deadlock",
+  });
+  assert.equal(calls, 2);
 });
