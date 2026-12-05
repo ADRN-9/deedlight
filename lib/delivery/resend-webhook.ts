@@ -38,6 +38,14 @@ function isEmail(value: unknown): value is string {
     /^[^@]+@[^@]+\.[^@]+$/.test(value);
 }
 
+function senderAddress(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 400) return null;
+  const trimmed = value.trim();
+  const bracketed = /^.*<([^<>]+)>$/.exec(trimmed);
+  const address = (bracketed?.[1] ?? trimmed).trim().toLowerCase();
+  return isEmail(address) ? address : null;
+}
+
 export async function verifyResendWebhookSignature(input: {
   payload: string | Uint8Array;
   webhookSecret: string;
