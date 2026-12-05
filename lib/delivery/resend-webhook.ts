@@ -20,6 +20,12 @@ function decodeBase64(value: string): Uint8Array {
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -71,7 +77,7 @@ export async function verifyResendWebhookSignature(input: {
   try {
     key = await crypto.subtle.importKey(
       "raw",
-      secretBytes,
+      toArrayBuffer(secretBytes),
       { name: "HMAC", hash: "SHA-256" },
       false,
       ["verify"],
@@ -93,7 +99,7 @@ export async function verifyResendWebhookSignature(input: {
 
   for (const candidate of signatures) {
     try {
-      if (await crypto.subtle.verify("HMAC", key, candidate, signedContent)) return true;
+      if (await crypto.subtle.verify("HMAC", key, toArrayBuffer(candidate), toArrayBuffer(signedContent))) return true;
     } catch {
       return false;
     }
