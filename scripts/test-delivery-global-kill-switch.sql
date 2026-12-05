@@ -16,6 +16,13 @@ begin
   exception when insufficient_privilege then
     null;
   end;
+
+  begin
+    perform 1 from public.get_delivery_switch_audit(5);
+    raise exception 'Non-admin unexpectedly read switch audit history.';
+  exception when insufficient_privilege then
+    null;
+  end;
 end;
 $kill_switch_reject_non_admin$;
 
@@ -41,6 +48,9 @@ begin
      or has_function_privilege('anon','public.set_delivery_enabled(boolean,text)','EXECUTE')
      or not has_function_privilege('authenticated','public.set_delivery_enabled(boolean,text)','EXECUTE')
      or has_function_privilege('service_role','public.set_delivery_enabled(boolean,text)','EXECUTE')
+     or has_function_privilege('anon','public.get_delivery_switch_audit(integer)','EXECUTE')
+     or has_function_privilege('service_role','public.get_delivery_switch_audit(integer)','EXECUTE')
+     or not has_function_privilege('authenticated','public.get_delivery_switch_audit(integer)','EXECUTE')
      or has_function_privilege('anon','public.release_delivery_claim(uuid,uuid,boolean)','EXECUTE')
      or has_function_privilege('authenticated','public.release_delivery_claim(uuid,uuid,boolean)','EXECUTE')
      or not has_function_privilege('service_role','public.release_delivery_claim(uuid,uuid,boolean)','EXECUTE') then
@@ -86,12 +96,12 @@ begin
   v_result := public.begin_delivery_transport(v_job_id,v_token);
 
   if not exists (
-    select 1 from public.delivery_runtime_control_events
+    select 1 from public.get_delivery_switch_audit(100)
     where actor_user_id = '00000000-0000-0000-0000-000000000007'
       and enabled = false
       and reason = 'Disable for disposable kill-switch acceptance.'
   ) then
-    raise exception 'Kill-switch changes must produce an authenticated admin audit record.';
+    raise exception 'Authenticated admin audit RPC did not expose the switch transition.';
   end if;
 
   if v_result->>'outcome' <> 'paused'
