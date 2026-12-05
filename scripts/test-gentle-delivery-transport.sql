@@ -446,9 +446,6 @@ as $is_admin$
   );
 $is_admin$;
 
-insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data)
-values ('00000000-0000-0000-0000-000000000007', 'delivery-admin@example.test', clock_timestamp(), '{}'::jsonb);
-
 update public.profiles
 set role = 'admin', is_suspended = false
 where user_id = '00000000-0000-0000-0000-000000000007';
@@ -484,4 +481,3 @@ begin
 end;
 $barrier$;
 
-\ir test-delivery-global-kill-switch.sql
