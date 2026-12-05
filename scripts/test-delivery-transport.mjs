@@ -442,3 +442,46 @@ test("a provider failure never becomes a sent terminal state", async () => {
   assert.equal(events.some((event) => event.startsWith("sent:")), false);
   assert(events.includes("failed:provider_auth_rejected"));
 });
+
+
+test("timeout and ambiguous provider outcomes retry without marking a delivery sent", async () => {
+  for (const errorCode of ["provider_timeout", "provider_ambiguous_response"]) {
+    const { gateway, events } = fakeGateway();
+    const result = await processClaimedDelivery({
+      job,
+      gateway,
+      transport: { async send() { return { status: "temporary_failure", errorCode }; } },
+      clock: fixedClock,
+    });
+    assert.equal(result, "retried");
+    assert(events.includes(`retry:${errorCode}:2026-09-23T20:05:00.000Z`));
+    assert.equal(events.some((event) => event.startsWith("sent:")), false);
+  }
+});
+
+test("ambiguous database retry or terminal-write outcomes fail closed for lease recovery", async () => {
+  {
+    const { gateway, events } = fakeGateway();
+    gateway.retry = async () => { events.push("retry:ambiguous"); throw new Error("database response lost"); };
+    await assert.rejects(processClaimedDelivery({
+      job,
+      gateway,
+      transport: { async send() { return { status: "temporary_failure", errorCode: "provider_timeout" }; } },
+      clock: fixedClock,
+    }), /database response lost/);
+    assert.equal(events.some((event) => event.startsWith("sent:")), false);
+    assert.equal(events.some((event) => event.startsWith("failed:")), false);
+  }
+  {
+    const { gateway, events } = fakeGateway();
+    gateway.markSent = async () => { events.push("sent:response-lost"); throw new Error("terminal response lost"); };
+    await assert.rejects(processClaimedDelivery({
+      job,
+      gateway,
+      transport: { async send() { return { status: "sent", providerResultId: "provider-accepted" }; } },
+      clock: fixedClock,
+    }), /terminal response lost/);
+    assert.equal(events.some((event) => event.startsWith("retry:")), false);
+    assert.equal(events.some((event) => event.startsWith("failed:")), false);
+  }
+});
