@@ -511,7 +511,7 @@ SQL
 
 # Failed authorization and a trigger-raised transaction error leave the ledger unchanged.
 reset_member_state
-IFS='|' read -r rollback_job rollback_token < <(create_claimed_job "2027-01-04")
+IFS='|' read -r rollback_job rollback_token < <(create_claimed_job "2027-01-25")
 if run_named_sql "deedlight-wrong-token" "$TMP_DIR/wrong-token.out" <<SQL
 set role service_role;
 select public.begin_delivery_transport('$rollback_job'::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid);
@@ -549,7 +549,7 @@ run_sql -c "drop trigger deedlight_test_raise_transport on public.delivery_ledge
 
 # Claim expiry while waiting for the profile lock is synchronized, not time-based.
 reset_member_state
-IFS='|' read -r job_id token < <(create_claimed_job "2027-01-11")
+IFS='|' read -r job_id token < <(create_claimed_job "2027-02-15")
 create_barrier "expiry-profile-lock"
 run_named_sql "deedlight-expiry-lock-holder" "$TMP_DIR/expiry-lock-holder.out" <<SQL &
 begin;
@@ -572,7 +572,7 @@ fi
 grep -Fq "Delivery claim is not authorized" "$TMP_DIR/expiry-transport.out"
 
 # Stale claim tokens fail closed while a different token owns a live lease.
-IFS='|' read -r stale_job_id stale_token < <(create_claimed_job "2027-01-18")
+IFS='|' read -r stale_job_id stale_token < <(create_claimed_job "2027-02-22")
 if run_named_sql "deedlight-stale-token" "$TMP_DIR/stale-token.out" <<SQL
 set role service_role;
 select public.begin_delivery_transport('$stale_job_id'::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid);
@@ -669,7 +669,7 @@ on public.delivery_ledger for each row execute function public.test_hold_provide
 SQL
 run_transport "deedlight-provider-transport-first" "$transport_first_job" "$transport_first_token" "$TMP_DIR/provider-transport-first.out" &
 transport_pid=$!
-wait_for_activity "deedlight-provider-transport-first" "test_wait_for_barrier" active
+wait_for_activity "deedlight-provider-transport-first" "begin_delivery_transport" active
 run_named_sql "deedlight-provider-event-after-transport" "$TMP_DIR/provider-event-after-transport.out" <<SQL &
 set role service_role;
 select public.record_resend_provider_event(
