@@ -105,8 +105,7 @@ begin
     raise exception 'Disabled global switch did not safely release the claim: %.', v_result;
   end if;
 
-  update public.delivery_runtime_control set enabled = true, updated_at = clock_timestamp()
-  where singleton_id = true;
+  perform public.set_delivery_enabled(true, 'Disposable kill-switch transition acceptance.');
 
   -- If the switch changes after atomic authorization but before the provider
   -- call, the worker can release the claim and clear a newly-created marker.
@@ -124,8 +123,7 @@ begin
     raise exception 'First transport start did not identify a new marker: %.', v_result;
   end if;
 
-  update public.delivery_runtime_control set enabled = false, updated_at = clock_timestamp()
-  where singleton_id = true;
+  perform public.set_delivery_enabled(false, 'Disposable kill-switch transition acceptance.');
   perform public.release_delivery_claim(v_job_id,v_token,true);
 
   if not exists (
@@ -137,8 +135,7 @@ begin
     raise exception 'Pre-send disablement did not clear the unused transport marker.';
   end if;
 
-  update public.delivery_runtime_control set enabled = true, updated_at = clock_timestamp()
-  where singleton_id = true;
+  perform public.set_delivery_enabled(true, 'Disposable kill-switch transition acceptance.');
 
   -- Once a prior attempt may have reached the provider, the first-send marker
   -- must survive a later pause so the stable idempotency horizon is preserved.
@@ -163,8 +160,7 @@ begin
     raise exception 'Prior provider attempt marker was not preserved across reclaim.';
   end if;
 
-  update public.delivery_runtime_control set enabled = false, updated_at = clock_timestamp()
-  where singleton_id = true;
+  perform public.set_delivery_enabled(false, 'Disposable kill-switch transition acceptance.');
   perform public.release_delivery_claim(v_job_id,v_token,false);
 
   if not exists (
@@ -175,8 +171,7 @@ begin
     raise exception 'Pause after a prior provider attempt cleared its idempotency marker.';
   end if;
 
-  update public.delivery_runtime_control set enabled = true, updated_at = clock_timestamp()
-  where singleton_id = true;
+  perform public.set_delivery_enabled(true, 'Disposable kill-switch transition acceptance.');
 end;
 $kill_switch_behavior$;
 
