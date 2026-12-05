@@ -11,24 +11,23 @@ Delivery has two independent gates:
 
 Both gates must be enabled for a send. Any missing row, malformed RPC result, database error, or false value fails closed.
 
-The control table has RLS enabled and no direct grants to `anon`, `authenticated`, or `service_role`. Only the narrow `delivery_is_enabled()` RPC is executable by `service_role`. A database owner must change the control row through a privileged SQL administration channel.
+The control and audit tables have RLS enabled and no direct grants to `anon`, `authenticated`, or `service_role`. The worker can only read `delivery_is_enabled()` as `service_role`. The durable row initializes disabled. An authenticated DeedLight administrator changes it only through `set_delivery_enabled(enabled, reason)`; the function verifies `public.is_admin()` and writes an immutable actor/state/reason audit event. A non-admin, anonymous caller, service role, missing reason, or failed database check cannot enable delivery.
 
 ### Emergency disable
 
-For an authorized Production incident commander only, use the Supabase SQL editor or another approved database-owner session:
+For an authenticated DeedLight administrator, call the narrow RPC through the existing authenticated Supabase client:
 
-```sql
-update public.delivery_runtime_control
-set enabled = false,
-    updated_at = clock_timestamp()
-where singleton_id = true;
-
-select enabled, updated_at
-from public.delivery_runtime_control
-where singleton_id = true;
+```ts
+const { data, error } = await supabase.rpc("set_delivery_enabled", {
+  p_enabled: false,
+  p_reason: "Emergency stop: describe the incident and decision",
+});
+if (error || data !== false) {
+  throw new Error("Delivery disablement was not confirmed");
+}
 ```
 
-Confirm exactly one row was updated and the read-back is `false`. If the database is unavailable, the server-side environment switch remains the independent stop mechanism, but changing that setting may require a Worker configuration rollout.
+Read back the state through the worker's restricted `delivery_is_enabled()` path and verify the audit event records the administrator, state, and reason. Do not update the control table directly. If the database is unavailable, the server-side environment switch remains the independent stop mechanism, but changing that setting may require a Worker configuration rollout.
 
 The worker checks the durable flag before each job and again immediately before the external request. A request that has already passed the final check and entered the provider network cannot be recalled. The flag prevents subsequent sends; it is not a distributed transaction with the email provider.
 
@@ -36,20 +35,19 @@ A job paused before provider invocation is returned to `queued`, its claim token
 
 ### Re-enable
 
-Re-enabling is an explicit operational decision, not an automatic recovery action:
+Re-enabling is an explicit operational decision, not an automatic recovery action. An authenticated DeedLight administrator must call the same RPC with a documented reason:
 
-```sql
-update public.delivery_runtime_control
-set enabled = true,
-    updated_at = clock_timestamp()
-where singleton_id = true;
-
-select enabled, updated_at
-from public.delivery_runtime_control
-where singleton_id = true;
+```ts
+const { data, error } = await supabase.rpc("set_delivery_enabled", {
+  p_enabled: true,
+  p_reason: "Re-enable after reviewed provider recovery evidence",
+});
+if (error || data !== true) {
+  throw new Error("Delivery re-enablement was not confirmed");
+}
 ```
 
-Before re-enabling, confirm provider health, webhook delivery, suppression records, current consent, and queue state. The environment gate must independently be `true`. Do not re-enable merely because an outage appears resolved.
+Before re-enabling, confirm provider health, webhook delivery, suppression records, current consent, and queue state. The environment gate must independently be `true`. Do not re-enable merely because an outage appears resolved. Every switch transition is audited; do not delete the audit history.
 
 ## Resend webhook operations
 
