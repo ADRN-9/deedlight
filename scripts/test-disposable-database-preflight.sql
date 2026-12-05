@@ -1,19 +1,19 @@
 \if :{?deedlight_disposable_test}
 \else
   \echo 'Refusing DeedLight test SQL: explicit disposable-test opt-in is required.'
-  \quit 3
+  select 1 / 0;
 \endif
 
 \if :deedlight_disposable_test
 \else
   \echo 'Refusing DeedLight test SQL: disposable-test opt-in must be true.'
-  \quit 3
+  select 1 / 0;
 \endif
 
 \if :{?deedlight_expected_database}
 \else
   \echo 'Refusing DeedLight test SQL: expected database name is required.'
-  \quit 3
+  select 1 / 0;
 \endif
 
 select case
@@ -37,5 +37,5 @@ end as deedlight_test_database_safe
 \if :deedlight_test_database_safe
 \else
   \echo 'Refusing DeedLight test SQL: database identity, PostgreSQL version, or disposable marker is not approved.'
-  \quit 3
+  select 1 / 0;
 \endif
