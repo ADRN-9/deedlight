@@ -28,7 +28,7 @@ if [[ "$PREFLIGHT_DATABASE" != "approved" ]]; then
 fi
 readonly PREFLIGHT_IDENTITIES="$(psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 -c "
 select case
-  when (select email from auth.users where id = '$USER_ID'::uuid) = 'two@example.test'
+  when (select email from auth.users where id = '$USER_ID'::uuid) = 'delivery-current@example.test'
    and (select email from auth.users where id = '$DAILY_USER_ID'::uuid) = 'one@example.test'
    and (select email from auth.users where id = '$ADMIN_ID'::uuid) = 'delivery-admin@example.test'
    and (select role from public.profiles where user_id = '$ADMIN_ID'::uuid) = 'admin'
