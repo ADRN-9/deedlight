@@ -669,7 +669,7 @@ on public.delivery_ledger for each row execute function public.test_hold_provide
 SQL
 run_transport "deedlight-provider-transport-first" "$transport_first_job" "$transport_first_token" "$TMP_DIR/provider-transport-first.out" &
 transport_pid=$!
-wait_for_activity "deedlight-provider-transport-first" "begin_delivery_transport" sleep
+wait_for_activity "deedlight-provider-transport-first" "test_wait_for_barrier" active
 run_named_sql "deedlight-provider-event-after-transport" "$TMP_DIR/provider-event-after-transport.out" <<SQL &
 set role service_role;
 select public.record_resend_provider_event(
