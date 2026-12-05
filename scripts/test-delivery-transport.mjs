@@ -277,6 +277,7 @@ test("Supabase runtime retries one confirmed 40P01 and returns the bound recipie
           outcome: "started",
           transport_started_at: "2026-09-23T20:00:00.000Z",
           recipient_email: "bound-current@example.test",
+          transport_started_previously: false,
         },
         error: null,
       };
@@ -287,6 +288,7 @@ test("Supabase runtime retries one confirmed 40P01 and returns the bound recipie
     outcome: "started",
     startedAt: new Date("2026-09-23T20:00:00.000Z"),
     recipientEmail: "bound-current@example.test",
+    transportStartedPreviously: false,
   });
   assert.equal(calls, 2);
 });
