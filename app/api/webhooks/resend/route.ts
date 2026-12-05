@@ -23,7 +23,7 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   let payload: string;
-  let rawPayload: Uint8Array;
+  let rawPayload = new Uint8Array(0);
   try {
     if (!request.body) {
       return Response.json({ error: "Request body is required." }, { status: 400 });
