@@ -244,14 +244,18 @@ as $is_admin$
   );
 $is_admin$;
 
+insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data)
+values ('00000000-0000-0000-0000-000000000007', 'delivery-admin@example.test', clock_timestamp(), '{}'::jsonb);
+
 update public.profiles
 set role = 'admin', is_suspended = false
 where user_id = '00000000-0000-0000-0000-000000000007';
 
 -- Prove the durable switch starts disabled and the admin RPC is the only enablement path.
+\ir test-delivery-global-kill-switch.sql
 
 set role service_role;
-do $
+do $transport_test$
 declare
   v_now timestamptz := transaction_timestamp();
   v_database_now timestamptz;
@@ -404,7 +408,7 @@ begin
     null;
   end;
 end;
-$$;
+$transport_test$;
 reset role;
 commit;
 
