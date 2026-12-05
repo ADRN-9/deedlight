@@ -375,7 +375,7 @@ release_barrier "auth-email-unconfirmed"
 wait "$holder_pid"
 wait "$transport_pid"
 assert_outcome "$TMP_DIR/auth-unconfirmed-transport.out" "cancelled"
-IFS='|' read -r job_id token < <(create_claimed_job "2027-02-01")
+IFS='|' read -r job_id token < <(create_claimed_job "2027-02-15")
 run_sql -c "update auth.users set email='   ',email_confirmed_at=clock_timestamp() where id='$USER_ID'::uuid"
 run_transport "deedlight-auth-blank-email" "$job_id" "$token" "$TMP_DIR/auth-blank-email.out"
 assert_outcome "$TMP_DIR/auth-blank-email.out" "cancelled"
@@ -572,7 +572,7 @@ fi
 grep -Fq "Delivery claim is not authorized" "$TMP_DIR/expiry-transport.out"
 
 # Stale claim tokens fail closed while a different token owns a live lease.
-IFS='|' read -r stale_job_id stale_token < <(create_claimed_job "2027-02-08")
+IFS='|' read -r stale_job_id stale_token < <(create_claimed_job "2027-02-22")
 if run_named_sql "deedlight-stale-token" "$TMP_DIR/stale-token.out" <<SQL
 set role service_role;
 select public.begin_delivery_transport('$stale_job_id'::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid);
