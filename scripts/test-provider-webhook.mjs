@@ -6,6 +6,7 @@ import {
   parseResendProviderEvent as parseProviderEvent,
   verifyResendWebhookSignature,
 } from "../lib/delivery/resend-webhook.ts";
+import { createResendWebhookHandler } from "../lib/delivery/resend-webhook-handler.ts";
 
 const parseResendProviderEvent = (eventId, body) =>
   parseProviderEvent(eventId, body, "Deedlight <hello@example.test>");
@@ -218,4 +219,96 @@ test("provider events from another sender are ignored and missing sender identit
     data: { email_id: "re_123", to: ["member@example.test"] },
   });
   assert.throws(() => parseResendProviderEvent("evt_missing_sender", missing));
+});
+
+
+function webhookRequest(body, headers = {}) {
+  return new Request("https://deedlight.test/api/webhooks/resend", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...headers,
+    },
+    body,
+  });
+}
+
+test("HTTP webhook route rejects missing signatures without persistence", async () => {
+  let persisted = 0;
+  const handler = createResendWebhookHandler({
+    webhookSecret: secret,
+    senderEmail: "hello@example.test",
+    nowSeconds,
+    async recordEvent() { persisted += 1; return { data: { status: "recorded" }, error: null }; },
+  });
+  const response = await handler(webhookRequest(payload("email.complained")));
+  assert.equal(response.status, 401);
+  assert.equal(persisted, 0);
+});
+
+test("HTTP webhook route rejects invalid and stale signatures without persistence", async () => {
+  let persisted = 0;
+  const handler = createResendWebhookHandler({
+    webhookSecret: secret,
+    senderEmail: "hello@example.test",
+    nowSeconds,
+    async recordEvent() { persisted += 1; return { data: { status: "recorded" }, error: null }; },
+  });
+  const body = payload("email.complained");
+  const valid = await signedHeaders(body);
+  const invalid = await handler(webhookRequest(body, {
+    "svix-id": valid.id,
+    "svix-timestamp": valid.timestamp,
+    "svix-signature": "v1,invalid",
+  }));
+  assert.equal(invalid.status, 401);
+
+  const stale = await signedHeaders(body, { timestamp: String(nowSeconds - 301) });
+  const staleResponse = await handler(webhookRequest(body, {
+    "svix-id": stale.id,
+    "svix-timestamp": stale.timestamp,
+    "svix-signature": stale.signature,
+  }));
+  assert.equal(staleResponse.status, 401);
+  assert.equal(persisted, 0);
+});
+
+test("HTTP webhook route persists only a verified event", async () => {
+  const body = payload("email.complained");
+  const headers = await signedHeaders(body);
+  const recorded = [];
+  const handler = createResendWebhookHandler({
+    webhookSecret: secret,
+    senderEmail: "hello@example.test",
+    nowSeconds,
+    async recordEvent(event) {
+      recorded.push(event);
+      return { data: { status: "recorded", bound: false }, error: null };
+    },
+  });
+  const response = await handler(webhookRequest(body, {
+    "svix-id": headers.id,
+    "svix-timestamp": headers.timestamp,
+    "svix-signature": headers.signature,
+  }));
+  assert.equal(response.status, 200);
+  assert.equal(recorded.length, 1);
+  assert.equal(recorded[0].eventId, headers.id);
+});
+
+test("HTTP webhook route fails closed when persistence is unavailable", async () => {
+  const body = payload("email.complained");
+  const headers = await signedHeaders(body);
+  const handler = createResendWebhookHandler({
+    webhookSecret: secret,
+    senderEmail: "hello@example.test",
+    nowSeconds,
+    async recordEvent() { return { data: null, error: new Error("unavailable") }; },
+  });
+  const response = await handler(webhookRequest(body, {
+    "svix-id": headers.id,
+    "svix-timestamp": headers.timestamp,
+    "svix-signature": headers.signature,
+  }));
+  assert.equal(response.status, 503);
 });
