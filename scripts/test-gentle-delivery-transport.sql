@@ -225,8 +225,33 @@ update auth.users
 set email = 'delivery-current@example.test'
 where id = '00000000-0000-0000-0000-000000000002';
 
+-- Create the disposable authenticated administrator before exercising the admin-only durable switch.
+alter table public.profiles
+  add column if not exists role text not null default 'member';
+
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, auth, pg_temp
+as $is_admin$
+  select exists (
+    select 1 from public.profiles p
+    where p.user_id = auth.uid()
+      and p.role = 'admin'
+      and not p.is_suspended
+  );
+$is_admin$;
+
+update public.profiles
+set role = 'admin', is_suspended = false
+where user_id = '00000000-0000-0000-0000-000000000007';
+
+-- Prove the durable switch starts disabled and the admin RPC is the only enablement path.
+
 set role service_role;
-do $$
+do $
 declare
   v_now timestamptz := transaction_timestamp();
   v_database_now timestamptz;
