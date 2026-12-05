@@ -1,12 +1,6 @@
 \set ON_ERROR_STOP on
 
-do $provider_event_boundary$
-declare
-  v_result jsonb;
-  v_job_id uuid;
-  v_token uuid;
-  v_transport_result jsonb;
-  v_count integer;
+do $provider_event_privileges$
 begin
   if has_function_privilege(
        'anon',
@@ -32,7 +26,18 @@ begin
   ) then
     raise exception 'Service role cannot record verified provider events.';
   end if;
+end;
+$provider_event_privileges$;
 
+set role service_role;
+do $provider_event_behavior$
+declare
+  v_result jsonb;
+  v_job_id uuid;
+  v_token uuid;
+  v_transport_result jsonb;
+  v_occurred_at timestamptz := clock_timestamp();
+begin
   -- Hard bounce: permanent provider bounce suppresses that member.
   v_result := public.record_resend_provider_event(
     'evt-hard-bounce-001',
@@ -40,33 +45,24 @@ begin
     're-hard-001',
     'delivery-current@example.test',
     'hard',
-    clock_timestamp()
+    v_occurred_at
   );
   if v_result->>'status' <> 'recorded' or v_result->>'suppressed' <> 'true' then
     raise exception 'Hard bounce was not durably suppressed: %.', v_result;
   end if;
 
-  -- Exact replay is idempotent and cannot create another event or suppression.
   v_result := public.record_resend_provider_event(
     'evt-hard-bounce-001',
     'email.bounced',
     're-hard-001',
     'delivery-current@example.test',
     'hard',
-    (select occurred_at from public.delivery_provider_events where provider_event_id = 'evt-hard-bounce-001')
+    v_occurred_at
   );
   if v_result->>'status' <> 'duplicate' then
     raise exception 'Duplicate provider event was not acknowledged idempotently: %.', v_result;
   end if;
 
-  select count(*) into v_count
-  from public.delivery_provider_events
-  where provider_event_id = 'evt-hard-bounce-001';
-  if v_count <> 1 then
-    raise exception 'Duplicate provider event created multiple event rows.';
-  end if;
-
-  -- Reusing a signed event ID with different content is an integrity failure.
   begin
     perform public.record_resend_provider_event(
       'evt-hard-bounce-001',
@@ -74,7 +70,7 @@ begin
       're-different',
       'delivery-current@example.test',
       null,
-      clock_timestamp()
+      v_occurred_at
     );
     raise exception 'Provider event ID reuse with changed content was accepted.';
   exception when sqlstate '22000' then
@@ -88,71 +84,62 @@ begin
     're-soft-001',
     'one@example.test',
     'soft',
-    clock_timestamp()
+    v_occurred_at
   );
   if v_result->>'status' <> 'recorded' or v_result->>'suppressed' <> 'false' then
     raise exception 'Soft bounce must be recorded without permanent suppression: %.', v_result;
   end if;
 
-  if exists (
-    select 1 from public.delivery_recipient_suppressions
-    where user_id = '00000000-0000-0000-0000-000000000001'
-  ) then
-    raise exception 'Soft bounce incorrectly created a permanent suppression.';
-  end if;
-
-  -- Complaint is a permanent stop for future DeedLight sends to that member.
+  -- Complaint and provider-level suppression permanently stop future sends.
   v_result := public.record_resend_provider_event(
     'evt-complaint-001',
     'email.complained',
     're-complaint-001',
     'signup-atomic@example.test',
     null,
-    clock_timestamp()
+    v_occurred_at
   );
   if v_result->>'suppressed' <> 'true' then
     raise exception 'Provider complaint did not create a recipient suppression.';
   end if;
 
-  -- Provider-level suppression is also a permanent stop.
   v_result := public.record_resend_provider_event(
     'evt-provider-suppressed-001',
     'email.suppressed',
     're-suppressed-001',
     'delivery-admin@example.test',
     null,
-    clock_timestamp()
+    v_occurred_at
   );
   if v_result->>'suppressed' <> 'true' then
     raise exception 'Provider suppression event did not create a recipient suppression.';
   end if;
 
-  -- Delivery and delay telemetry must never clear or create suppressions.
-  perform public.record_resend_provider_event(
+  v_result := public.record_resend_provider_event(
     'evt-delivered-001',
     'email.delivered',
     're-delivered-001',
     'one@example.test',
     null,
-    clock_timestamp()
+    v_occurred_at
   );
-  perform public.record_resend_provider_event(
+  if v_result->>'suppressed' <> 'false' then
+    raise exception 'Delivery event unexpectedly created a suppression.';
+  end if;
+
+  v_result := public.record_resend_provider_event(
     'evt-delayed-001',
     'email.delivery_delayed',
     're-delayed-001',
     'one@example.test',
     null,
-    clock_timestamp()
+    v_occurred_at
   );
-
-  if exists (
-    select 1 from public.delivery_recipient_suppressions
-    where user_id = '00000000-0000-0000-0000-000000000001'
-  ) then
-    raise exception 'Delivery telemetry unexpectedly created a suppression.';
+  if v_result->>'suppressed' <> 'false' then
+    raise exception 'Delivery-delay event unexpectedly created a suppression.';
   end if;
 
-  -- Provider-event persistence and suppression are one transaction.
+  -- Event persistence and suppression roll back together.
   begin
     perform public.record_resend_provider_event(
       'evt-rollback-001',
@@ -160,7 +147,7 @@ begin
       're-rollback-001',
       'delivery-admin@example.test',
       null,
-      clock_timestamp()
+      v_occurred_at
     );
     raise exception 'Force provider-event rollback.';
   exception when others then
@@ -168,16 +155,6 @@ begin
       raise;
     end if;
   end;
-
-  if exists (
-    select 1 from public.delivery_provider_events
-    where provider_event_id = 'evt-rollback-001'
-  ) or exists (
-    select 1 from public.delivery_recipient_suppressions
-    where user_id = '00000000-0000-0000-0000-000000000007'
-  ) then
-    raise exception 'Provider event rollback left partial event or suppression state.';
-  end if;
 
   -- The earlier claimed weekly job is reclaimed, then the hard-bounce gate
   -- cancels it before any new provider transport can begin.
@@ -196,10 +173,58 @@ begin
   if v_transport_result->>'outcome' <> 'cancelled' then
     raise exception 'Suppressed recipient unexpectedly began provider transport: %.', v_transport_result;
   end if;
+end;
+$provider_event_behavior$;
+reset role;
+
+do $provider_event_persistence$
+begin
+  if (select count(*) from public.delivery_provider_events
+      where provider_event_id = 'evt-hard-bounce-001') <> 1 then
+    raise exception 'Duplicate provider event created multiple event rows.';
+  end if;
+
+  if exists (
+    select 1 from public.delivery_recipient_suppressions
+    where user_id = '00000000-0000-0000-0000-000000000001'
+  ) then
+    raise exception 'Soft bounce incorrectly created a permanent suppression.';
+  end if;
+
+  if not exists (
+    select 1 from public.delivery_recipient_suppressions
+    where user_id = '00000000-0000-0000-0000-000000000002'
+      and reason = 'hard_bounce'
+  ) or not exists (
+    select 1 from public.delivery_recipient_suppressions
+    where user_id = '00000000-0000-0000-0000-000000000006'
+      and reason = 'complaint'
+  ) or not exists (
+    select 1 from public.delivery_recipient_suppressions
+    where user_id = '00000000-0000-0000-0000-000000000007'
+      and reason = 'provider_suppression'
+  ) then
+    raise exception 'Hard bounce, complaint, or provider suppression was not persisted.';
+  end if;
+
+  if exists (
+    select 1 from public.delivery_provider_events
+    where provider_event_id = 'evt-rollback-001'
+  ) or exists (
+    select 1 from public.delivery_recipient_suppressions
+    where user_id = '00000000-0000-0000-0000-000000000007'
+      and source_event_id = (
+        select id from public.delivery_provider_events
+        where provider_event_id = 'evt-rollback-001'
+      )
+  ) then
+    raise exception 'Provider event rollback left partial event or suppression state.';
+  end if;
 
   if not exists (
     select 1 from public.delivery_ledger
-    where id = v_job_id
+    where user_id = '00000000-0000-0000-0000-000000000002'
+      and delivery_key like 'weekly:%'
       and state = 'cancelled'
       and error_code = 'provider_recipient_suppressed'
       and claim_token is null
@@ -208,7 +233,7 @@ begin
     raise exception 'Suppression cancellation did not preserve a safe terminal ledger state.';
   end if;
 end;
-$provider_event_boundary$;
+$provider_event_persistence$;
 
 select jsonb_build_object(
   'provider_event_suppression', 'pass',
