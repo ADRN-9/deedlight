@@ -39,7 +39,7 @@ function isEmail(value: unknown): value is string {
 }
 
 export async function verifyResendWebhookSignature(input: {
-  payload: string;
+  payload: string | Uint8Array;
   webhookSecret: string;
   id: string | null;
   timestamp: string | null;
@@ -86,7 +86,11 @@ export async function verifyResendWebhookSignature(input: {
     return false;
   }
 
-  const signedContent = new TextEncoder().encode(`${id}.${timestamp}.${payload}`);
+  const payloadBytes = typeof payload === "string" ? new TextEncoder().encode(payload) : payload;
+  const signedPrefix = new TextEncoder().encode(`${id}.${timestamp}.`);
+  const signedContent = new Uint8Array(signedPrefix.length + payloadBytes.length);
+  signedContent.set(signedPrefix);
+  signedContent.set(payloadBytes, signedPrefix.length);
   const signatures = signature.split(/\s+/).flatMap((part) => {
     const match = /^v1,([A-Za-z0-9+/]+={0,2})$/.exec(part);
     if (!match) return [];
