@@ -71,7 +71,7 @@ release_barrier() {
 wait_for_activity() {
   local app_name="$1" fragment="$2" mode="$3" count
   for _ in $(seq 1 1000); do
-    count="$(run_sql -c "select count(*) from pg_stat_activity where application_name='$app_name' and query like '%$fragment%' and (('$mode'='active' and state='active') or ('$mode'='lock' and wait_event_type='Lock') or ('$mode'='sleep' and state='active' and wait_event='PgSleep'))")"
+    count="$(run_sql -c "select count(*) from pg_stat_activity where application_name='$app_name' and query like '%$fragment%' and (('$mode'='active' and state='active') or ('$mode'='lock' and wait_event_type='Lock'))")"
     if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then return 0; fi
     sleep 0.05
   done
@@ -375,7 +375,7 @@ release_barrier "auth-email-unconfirmed"
 wait "$holder_pid"
 wait "$transport_pid"
 assert_outcome "$TMP_DIR/auth-unconfirmed-transport.out" "cancelled"
-IFS='|' read -r job_id token < <(create_claimed_job "2027-02-15")
+IFS='|' read -r job_id token < <(create_claimed_job "2027-02-01")
 run_sql -c "update auth.users set email='   ',email_confirmed_at=clock_timestamp() where id='$USER_ID'::uuid"
 run_transport "deedlight-auth-blank-email" "$job_id" "$token" "$TMP_DIR/auth-blank-email.out"
 assert_outcome "$TMP_DIR/auth-blank-email.out" "cancelled"
@@ -549,7 +549,7 @@ run_sql -c "drop trigger deedlight_test_raise_transport on public.delivery_ledge
 
 # Claim expiry while waiting for the profile lock is synchronized, not time-based.
 reset_member_state
-IFS='|' read -r job_id token < <(create_claimed_job "2027-02-01")
+IFS='|' read -r job_id token < <(create_claimed_job "2027-02-15")
 create_barrier "expiry-profile-lock"
 run_named_sql "deedlight-expiry-lock-holder" "$TMP_DIR/expiry-lock-holder.out" <<SQL &
 begin;
