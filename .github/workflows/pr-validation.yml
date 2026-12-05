@@ -65,11 +65,17 @@ jobs:
       - name: Gentle delivery transport security assertions
         run: node scripts/verify-gentle-delivery-transport.mjs
 
+      - name: Provider webhook security assertions
+        run: node scripts/verify-provider-webhook.mjs
+
       - name: Auth pgcrypto schema-qualification assertions
         run: node scripts/verify-auth-pgcrypto-schema-qualification.mjs
 
       - name: Gentle delivery transport behavior
         run: node --test scripts/test-delivery-transport.mjs
+
+      - name: Resend provider webhook behavior
+        run: node --test scripts/test-provider-webhook.mjs
 
       - name: Local font asset integrity
         run: node --test scripts/test-local-font-assets.mjs
