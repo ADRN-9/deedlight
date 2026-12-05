@@ -63,17 +63,17 @@ values (
   clock_timestamp() - interval '1 minute'
 );
 
-insert into public.delivery_ledger (user_id, kind, delivery_key, scheduled_for, provider_result_id)
+insert into public.delivery_ledger (user_id, kind, delivery_key, scheduled_for, provider_result_id, state, sent_at)
 values
-  ('00000000-0000-0000-0000-000000000008','weekly_newsletter','weekly:provider-complaint','2000-01-01T00:00:00Z','re-complaint-001'),
-  ('00000000-0000-0000-0000-000000000008','weekly_newsletter','weekly:provider-old-bounce','2000-01-02T00:00:00Z','re-old-hard-after-complaint'),
-  ('00000000-0000-0000-0000-000000000007','weekly_newsletter','weekly:provider-suppression','2000-01-03T00:00:00Z','re-suppressed-001'),
-  ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-1','2000-01-04T00:00:00Z','re-soft-001'),
-  ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-2','2000-01-05T00:00:00Z','re-soft-002'),
-  ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-3','2000-01-06T00:00:00Z','re-soft-003'),
-  ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-4','2000-01-09T00:00:00Z','re-soft-004'),
-  ('00000000-0000-0000-0000-000000000006','weekly_newsletter','weekly:delivered-after-hard','2000-01-07T00:00:00Z','re-delivered-after-hard-001'),
-  ('00000000-0000-0000-0000-000000000007','weekly_newsletter','weekly:rollback','2000-01-08T00:00:00Z','re-rollback-001');
+  ('00000000-0000-0000-0000-000000000008','weekly_newsletter','weekly:provider-complaint','2000-01-01T00:00:00Z','re-complaint-001','sent',clock_timestamp()),
+  ('00000000-0000-0000-0000-000000000008','weekly_newsletter','weekly:provider-old-bounce','2000-01-02T00:00:00Z','re-old-hard-after-complaint','sent',clock_timestamp()),
+  ('00000000-0000-0000-0000-000000000007','weekly_newsletter','weekly:provider-suppression','2000-01-03T00:00:00Z','re-suppressed-001','sent',clock_timestamp()),
+  ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-1','2000-01-04T00:00:00Z','re-soft-001','sent',clock_timestamp()),
+  ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-2','2000-01-05T00:00:00Z','re-soft-002','sent',clock_timestamp()),
+  ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-3','2000-01-06T00:00:00Z','re-soft-003','sent',clock_timestamp()),
+  ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-4','2000-01-09T00:00:00Z','re-soft-004','sent',clock_timestamp()),
+  ('00000000-0000-0000-0000-000000000006','weekly_newsletter','weekly:delivered-after-hard','2000-01-07T00:00:00Z','re-delivered-after-hard-001','sent',clock_timestamp()),
+  ('00000000-0000-0000-0000-000000000007','weekly_newsletter','weekly:rollback','2000-01-08T00:00:00Z','re-rollback-001','sent',clock_timestamp());
 
 -- Provider events are resolved through the stable ledger member ID, not the current email.
 update auth.users
@@ -285,11 +285,11 @@ begin
     '00000000-0000-0000-0000-000000000001',
     'weekly_newsletter',
     'weekly:' || date_trunc('week', timezone('UTC', clock_timestamp()))::date::text,
-    clock_timestamp() - interval '1 minute'
+    clock_timestamp() - interval '2 minutes'
   ) returning id into v_job_id;
 
   select c.claim_token into v_token
-  from public.claim_delivery_jobs(clock_timestamp() + interval '2 minutes', 100) c
+  from public.claim_delivery_jobs(clock_timestamp() + interval '2 minutes', 1) c
   where c.job_id = v_job_id;
 
   if v_token is null then
