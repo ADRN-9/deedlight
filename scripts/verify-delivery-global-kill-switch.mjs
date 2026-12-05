@@ -26,7 +26,7 @@ expect(migration.includes("transport_started_previously"), "transport marker pro
 expect(migration.indexOf("if not public.delivery_is_enabled()") < migration.indexOf("transport_started_at = v_started_at"), "the database kill switch must be checked before transport is marked started");
 
 expect(runtime.includes('rpc("delivery_is_enabled")'), "worker must read the durable global switch");
-expect(runtime.includes('rpc("release_delivery_claim")'), "worker must release claims paused before provider invocation");
+expect(runtime.includes('rpc("release_delivery_claim",'), "worker must release claims paused before provider invocation");
 expect(runtime.includes("typeof data !== \"boolean\""), "database control responses must fail closed when malformed");
 expect(runtime.includes("return data;"), "retry RPC false must be preserved rather than converted to an exception");
 expect(types.includes("Promise<boolean>"), "retry gateway must preserve terminal-exhaustion status");
