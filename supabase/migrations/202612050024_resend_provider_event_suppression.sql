@@ -155,7 +155,6 @@ begin
     if not found
        or v_existing.event_type is distinct from p_event_type
        or v_existing.provider_email_id is distinct from p_provider_email_id
-       or v_existing.recipient_user_id is distinct from v_user_id
        or v_existing.bounce_class is distinct from p_bounce_class
        or v_existing.occurred_at is distinct from p_occurred_at then
       raise exception 'Provider event ID was reused with different content.'
