@@ -181,13 +181,13 @@ begin
       and e.occurred_at >= v_now - interval '7 days'
       and e.occurred_at <= v_now;
 
-    if v_soft_count >= 3 then
+    if v_event.occurred_at <= v_now and v_soft_count >= 3 then
       insert into public.delivery_recipient_soft_bounce_cooldowns (
         user_id, soft_bounce_count, window_started_at, last_bounce_at, cooldown_until
       )
       values (
         v_user_id, v_soft_count, coalesce(v_window_start, v_now),
-        v_event.occurred_at, v_now + interval '24 hours'
+        least(v_event.occurred_at, v_now), v_now + interval '24 hours'
       )
       on conflict (user_id)
       do update set
@@ -195,7 +195,7 @@ begin
         window_started_at = excluded.window_started_at,
         last_bounce_at = greatest(
           public.delivery_recipient_soft_bounce_cooldowns.last_bounce_at,
-          excluded.last_bounce_at
+          least(excluded.last_bounce_at, v_now)
         ),
         cooldown_until = greatest(
           public.delivery_recipient_soft_bounce_cooldowns.cooldown_until,
