@@ -23,6 +23,7 @@ expect(migration.includes("delivery_runtime_control_events") && migration.includ
 expect(migration.includes("alter table public.delivery_runtime_control enable row level security"), "global control must have RLS enabled");
 expect(migration.includes("from public, anon, authenticated, service_role"), "application roles must not read or mutate the control table directly");
 expect(migration.includes("create function public.delivery_is_enabled()"), "runtime must have a narrow kill-switch read RPC");
+expect(migration.includes("v_soft_bounce_cooldown") && migration.includes("provider_soft_bounce_cooldown"), "durable-switch migration must preserve provider soft-bounce cooldown authorization");
 expect(migration.includes("to service_role") && migration.includes("to authenticated"), "read and admin switch RPCs must have distinct least-privilege grants");
 expect(databaseTests.includes("delivery_is_enabled() is not false") && databaseTests.includes("Unauthorized test enablement"), "database tests must prove disabled initial state and reject non-admin enablement");
 expect(migration.includes("create function public.release_delivery_claim"), "paused claims must be safely released");
