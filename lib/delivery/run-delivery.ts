@@ -105,6 +105,7 @@ export async function processClaimedDeliveryBatch(input: {
   gateway: DeliveryGateway;
   transport: DeliveryTransport;
   isEnabled: () => Promise<boolean>;
+  clock?: () => Date;
   onError?: (job: ClaimedDeliveryJob) => void;
 }): Promise<DeliveryBatchSummary> {
   const summary: DeliveryBatchSummary = {
@@ -123,6 +124,7 @@ export async function processClaimedDeliveryBatch(input: {
         gateway: input.gateway,
         transport: input.transport,
         isEnabled: input.isEnabled,
+        clock: input.clock,
       });
       summary[result] += 1;
     } catch {
