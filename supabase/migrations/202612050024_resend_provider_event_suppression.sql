@@ -98,7 +98,7 @@ returns boolean
 language plpgsql
 security definer
 set search_path = public, auth, pg_temp
-as $
+as $$
 declare
   v_event public.delivery_provider_events%rowtype;
   v_user_id uuid;
@@ -207,7 +207,7 @@ begin
 
   return false;
 end;
-$;
+$$;
 
 revoke all privileges
 on function public.apply_resend_provider_event_effects(uuid)
@@ -218,7 +218,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public, auth, pg_temp
-as $
+as $$
 declare
   v_event_id uuid;
 begin
@@ -242,7 +242,7 @@ begin
 
   return new;
 end;
-$;
+$$;
 
 revoke all privileges
 on function public.bind_pending_resend_provider_events()
@@ -369,7 +369,7 @@ begin
     'suppressed', v_suppressed
   );
 end;
-$;
+$$;
 revoke all privileges
 on function public.record_resend_provider_event(text,text,text,text,text,timestamptz)
 from public, anon, authenticated, service_role;
