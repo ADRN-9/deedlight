@@ -159,8 +159,26 @@ begin
     'hard',
     v_occurred_at
   );
-  if v_result->>'status' <> 'duplicate' then
-    raise exception 'Duplicate provider event was not acknowledged idempotently: %.', v_result;
+  if v_result->>'status' <> 'duplicate' or v_result->>'bound' <> 'true' then
+    raise exception 'Duplicate provider event was not acknowledged as ledger-bound: %.', v_result;
+  end if;
+
+  -- A changed recipient email cannot redirect an already-bound provider message to another member.
+  v_result := public.record_resend_provider_event(
+    'evt-hard-bounce-001',
+    'email.bounced',
+    're-hard-001',
+    'one@example.test',
+    'hard',
+    v_occurred_at
+  );
+  if v_result->>'status' <> 'duplicate'
+     or v_result->>'bound' <> 'true'
+     or exists (
+       select 1 from public.delivery_recipient_suppressions
+       where user_id = '00000000-0000-0000-0000-000000000001'
+     ) then
+    raise exception 'Replayed provider event redirected suppression by recipient email: %.', v_result;
   end if;
 
   begin
