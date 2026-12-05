@@ -183,7 +183,7 @@ test("provider event payload timestamps and identifiers are validated", () => {
   const invalidTime = JSON.stringify({
     type: "email.delivered",
     created_at: "not-a-date",
-    data: { email_id: "re_1", to: ["member@example.test"] },
+    data: { email_id: "re_1", from: "Deedlight <hello@example.test>", to: ["member@example.test"] },
   });
   assert.throws(() => parseResendProviderEvent("evt_bad", invalidTime));
   assert.throws(() => parseResendProviderEvent("evt_bad", payload("email.delivered", {
