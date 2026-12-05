@@ -159,6 +159,10 @@ assert_ledger_unchanged() {
 
 reset_member_state() {
   run_sql <<SQL
+delete from public.delivery_recipient_soft_bounce_cooldowns
+where user_id in ('$USER_ID'::uuid, '$DAILY_USER_ID'::uuid);
+delete from public.delivery_recipient_suppressions
+where user_id in ('$USER_ID'::uuid, '$DAILY_USER_ID'::uuid);
 update public.profiles set is_suspended=false where user_id='$USER_ID'::uuid;
 update public.newsletter_preferences
 set weekly_enabled=true,consented_at=coalesce(consented_at,clock_timestamp()),
