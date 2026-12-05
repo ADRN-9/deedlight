@@ -67,7 +67,18 @@ Ingress reads a bounded raw request body and verifies Svix HMAC over the exact r
 
 The provider event ID is unique and exact replays are idempotent. Reuse of an ID with different event content fails closed. Do not manually replay a modified payload under an existing event ID.
 
-Hard bounces, complaints, and provider suppressions stop all DeedLight outbound email for the mapped member. Soft bounces are recorded but do not create a permanent suppression. Delivered and delayed events never clear a suppression. Suppression is member-level, not address-level; a member's new address remains suppressed until an explicitly reviewed remediation process exists. There is currently no automated suppression-clear RPC.
+Hard bounces, complaints, and provider suppressions stop all DeedLight outbound email for the mapped member. Soft-bounce policy: three distinct soft-bounce events within a rolling seven-day window create a 24-hour cooldown; each additional qualifying event extends the cooldown by 24 hours. The cooldown expires automatically and is not a permanent suppression. Delivered and delayed events never clear a permanent suppression or an active cooldown.
+
+A provider message ID is accepted for member suppression only when it exactly matches a `delivery_ledger.provider_result_id`. Events arriving before that result is persisted remain unbound and cannot suppress a member; the ledger update binds them transactionally. Delayed events resolve through the ledger's stable member UUID even if the member's email address has since changed. Unmatched provider IDs remain unbound. Do not use recipient email as a member lookup key.
+
+## Suppression review and remediation
+
+1. Treat event, cooldown and suppression records as restricted operational data. Use an approved read-only support path; never expose provider IDs, ledger IDs or member IDs in browser responses or ordinary logs.
+2. Correlate a suppression to the exact delivery ledger row using `delivery_ledger_id` and `provider_result_id`. Do not infer identity from current email or an unmatched event.
+3. Verify the provider event in the provider dashboard, including event type, timestamp, sender and message ID. A webhook 2xx is not proof of inbox delivery.
+4. Keep hard-bounce, complaint and provider-suppression blocks active while evidence is reviewed. A support request or email-address change alone is insufficient.
+5. Remediation requires documented owner authorization, independent confirmation of corrected address/consent and provider state, and a future audited least-privilege operation. No suppression-clear RPC exists; do not manually edit or delete suppression/event rows.
+6. Preserve original provider events. Corrections must be additive audit records.
 
 ## Failure handling and evidence
 
@@ -79,7 +90,7 @@ Hard bounces, complaints, and provider suppressions stop all DeedLight outbound 
 
 ## Rollback procedure
 
-This migration adds the durable control table, read RPC, safe claim-release RPC, and an updated `begin_delivery_transport` result shape. It is forward-compatible with the new worker; an older worker will reject the additional result field only if it independently validates the exact JSON shape (current legacy worker ignores unknown fields). The legacy worker does not consult the durable global switch before each send.
+The delivery control migrations add a disabled-by-default durable switch, a read RPC, an authenticated-admin enablement RPC with an audit trail, a safe claim-release RPC, and an updated `begin_delivery_transport` result shape. The lease-clock migration rechecks expiry after ledger row locks for authorization, retry, sent, failed, release and claim transitions. It is forward-compatible with the new worker; an older worker will reject the additional result field only if it independently validates the exact JSON shape (current legacy worker ignores unknown fields). The legacy worker does not consult the durable global switch before each send.
 
 If rolling back application code:
 
