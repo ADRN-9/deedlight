@@ -9,6 +9,7 @@ const processor = read("lib/delivery/run-delivery.ts");
 const types = read("lib/delivery/types.ts");
 const unitTests = read("scripts/test-delivery-transport.mjs");
 const databaseTests = read("scripts/test-delivery-global-kill-switch.sql");
+const transportSql = read("scripts/test-gentle-delivery-transport.sql");
 const concurrency = read("scripts/test-atomic-delivery-transport-concurrency.sh");
 const workflow = read(".github/workflows/pr-validation.yml");
 
@@ -37,10 +38,11 @@ expect(scheduler.includes("processClaimedDeliveryBatch"), "scheduler must use th
 
 expect(unitTests.includes("retry exhaustion is reported as failed"), "unit tests must cover SQL false retry exhaustion");
 expect(unitTests.includes("mid-batch kill switch disablement"), "unit tests must prove later batch items are not sent after disablement");
+expect(databaseTests.includes("has_table_privilege('anon'") && databaseTests.includes("has_function_privilege('authenticated'"), "database tests must prove unauthorized access is denied");
 expect(databaseTests.includes("attempt_count=0"), "database tests must prove paused claims do not consume retry budget");
 expect(databaseTests.includes("transport_started_previously"), "database tests must prove marker provenance");
 expect(concurrency.includes("wait_event='PgSleep'"), "two-session tests must detect the nested transport barrier reliably");
 expect(workflow.includes("node scripts/verify-delivery-global-kill-switch.mjs"), "hosted CI must run kill-switch security assertions");
-expect(workflow.includes("test-delivery-global-kill-switch.sql"), "hosted CI must run disposable kill-switch database behavior");
+expect(transportSql.includes("test-delivery-global-kill-switch.sql") && workflow.includes("test-gentle-delivery-transport.sql"), "hosted CI must include disposable kill-switch database behavior");
 
 console.log("Delivery global kill-switch security assertions: PASS");
