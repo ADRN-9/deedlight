@@ -62,6 +62,11 @@ values
   ('00000000-0000-0000-0000-000000000006','weekly_newsletter','weekly:delivered-after-hard','2000-01-07T00:00:00Z','re-delivered-after-hard-001'),
   ('00000000-0000-0000-0000-000000000007','weekly_newsletter','weekly:rollback','2000-01-08T00:00:00Z','re-rollback-001');
 
+-- Provider events are resolved through the stable ledger member ID, not the current email.
+update auth.users
+set email = 'provider-complaint-address-changed@example.test'
+where id = '00000000-0000-0000-0000-000000000008';
+
 update public.newsletter_preferences
 set weekly_enabled = true,
     consented_at = coalesce(consented_at, clock_timestamp()),
@@ -227,6 +232,32 @@ begin
          and cooldown_until > clock_timestamp()
      ) then
     raise exception 'Three soft bounces within seven days did not create a 24-hour cooldown.';
+  end if;
+
+  insert into public.delivery_ledger (user_id, kind, delivery_key, scheduled_for)
+  values (
+    '00000000-0000-0000-0000-000000000001',
+    'weekly_newsletter',
+    'weekly:' || date_trunc('week', timezone('UTC', clock_timestamp()))::date::text,
+    clock_timestamp() - interval '1 minute'
+  ) returning id into v_job_id;
+
+  select c.claim_token into v_token
+  from public.claim_delivery_jobs(clock_timestamp() + interval '2 minutes', 100) c
+  where c.job_id = v_job_id;
+
+  if v_token is null then
+    raise exception 'Soft-bounce cooldown delivery fixture could not be claimed.';
+  end if;
+
+  v_transport_result := public.begin_delivery_transport(v_job_id, v_token);
+  if v_transport_result->>'outcome' <> 'cancelled'
+     or not exists (
+       select 1 from public.delivery_ledger
+       where id = v_job_id
+         and error_code = 'provider_soft_bounce_cooldown'
+     ) then
+    raise exception 'Active soft-bounce cooldown did not block the next delivery: %.', v_transport_result;
   end if;
 
   -- Complaint and provider-level suppression permanently stop future sends.
