@@ -19,6 +19,8 @@ const expect = (condition, message) => assert.ok(condition, message);
 expect(migration.includes("create table public.delivery_runtime_control"), "a durable global control row is required");
 expect(migration.includes("enabled boolean not null default false") && migration.includes("values (true, false)"), "the durable kill switch must initialize disabled");
 expect(migration.includes("create function public.set_delivery_enabled") && migration.includes("public.is_admin()"), "only an authenticated database admin may enable or disable delivery");
+expect(migration.includes("create function public.get_delivery_switch_audit") && migration.includes("to authenticated"), "switch audit history must be readable only through the admin RPC");
+expect(databaseTests.includes("get_delivery_switch_audit(5)") && databaseTests.includes("Authenticated admin audit RPC"), "database tests must reject non-admin audit reads and verify admin audit access");
 expect(migration.includes("delivery_runtime_control_events") && migration.includes("actor_user_id"), "switch transitions must have a private actor/reason audit trail");
 expect(migration.includes("alter table public.delivery_runtime_control enable row level security"), "global control must have RLS enabled");
 expect(migration.includes("from public, anon, authenticated, service_role"), "application roles must not read or mutate the control table directly");
