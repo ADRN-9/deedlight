@@ -13,16 +13,20 @@ The PostgreSQL reliability and transport suites cover bounded five-attempt exhau
 - `POST /api/webhooks/resend` reads a bounded raw request body and verifies the Svix HMAC signature before parsing JSON. Runtime configuration requires server-only `RESEND_WEBHOOK_SECRET`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY`; none is committed or exposed as `NEXT_PUBLIC_*`.
 - The signature check requires `svix-id`, `svix-timestamp`, and `svix-signature`, enforces a five-minute timestamp tolerance, and accepts only a valid v1 signature.
 - Supported event types are `email.bounced`, `email.complained`, `email.delivered`, `email.delivery_delayed`, and `email.suppressed`. Unknown event types are acknowledged without mutation.
-- Resend `Permanent` bounces map to hard bounce; `Transient` bounces map to soft bounce. Hard bounces, complaints, and provider suppression create a durable recipient-level stop. Soft bounce, delivered, and delayed events are recorded without permanent suppression.
+- Resend `Permanent` bounces map to hard bounce; `Transient` bounces map to soft bounce. Hard bounces, complaints, and provider suppression create a durable recipient-level stop.
+- Soft-bounce policy: the third distinct soft-bounce event for one member within a rolling seven-day window creates a 24-hour delivery cooldown. Additional soft bounces during the cooldown extend it by 24 hours from the latest event. The cooldown expires automatically; it does not create a permanent suppression. Delivered/delayed events never clear permanent suppression or the cooldown.
 - Provider event IDs are unique. Exact replays are idempotent; reuse with conflicting event content fails closed.
-- Event records contain provider IDs, event type, mapped member ID, bounce class, and event timestamps—not recipient email or raw provider payload.
+- A Resend message ID is bound only by an exact match to `delivery_ledger.provider_result_id`. Recipient email is never used to select a DeedLight member. Events arriving before `mark_delivery_sent` persist the provider result remain unbound and cannot suppress anyone; the ledger update trigger binds them transactionally afterward.
+- Once bound, the event uses the ledger's stable `user_id`, so delayed events still reach the same member after an email-address change. Unmatched provider message IDs remain unbound and have no suppression effect.
+- Event records contain provider IDs, event type, ledger/member identifiers, bounce class, and event timestamps—not recipient email or raw provider payload.
 - Event and suppression tables have RLS enabled and no direct grants to browser/service roles. The narrow security-definer RPC is executable by service_role only.
 - Event ingestion and final `begin_delivery_transport` authorization share a per-member transaction advisory lock. If suppression commits first, the claimed job is cancelled before transport. If final authorization commits first, an already-authorized external request may complete, but subsequent sends are suppressed.
 
 ## Executable tests
 
 - `scripts/test-provider-webhook.mjs`: mocked signature verification, stale/invalid signatures, modified payloads, malformed payloads, hard/soft classification, complaint, delivered/delayed events, unknown event types, recipient cardinality, and body-size limits.
-- `scripts/test-provider-event-suppression.sql`: disposable PostgreSQL coverage for hard bounce, soft bounce, complaint, provider suppression, replay deduplication, conflicting event IDs, rollback atomicity, least-privilege grants, and suppression cancelling a previously claimed delivery.
+- `scripts/test-provider-event-suppression.sql`: disposable PostgreSQL coverage for early event persistence followed by ledger binding, stable member identity after email change, unmatched provider IDs, hard/soft bounce, the three-in-seven-day cooldown, complaint, provider suppression, replay deduplication, rollback atomicity, least-privilege grants, and suppression cancelling a previously claimed delivery.
+- `scripts/test-provider-webhook.mjs` also invokes the actual HTTP handler with missing, invalid, and stale signatures, verifies that no database callback runs for rejected requests, and checks persistence failure returns 503.
 - `scripts/verify-provider-webhook.mjs`: static security-boundary assertions.
 - `scripts/test-atomic-delivery-transport-concurrency.sh`: existing consent withdrawal, Auth email update, suspension, lock-order, expiry and stale-token race coverage.
 
@@ -40,6 +44,15 @@ The code and disposable tests are an initial executable provider-event boundary,
 6. Independent technical review and exact-head hosted CI must pass before this increment is accepted.
 
 The database stores a member identifier rather than the recipient address or raw payload. Access remains private. A Production decision must still consider the retention and operational handling of these event records.
+
+## Suppression review and remediation procedure
+
+1. Treat provider event and suppression records as restricted operational data. Use an approved, read-only service-role support path; never expose event rows, provider message IDs, or member identifiers in browser responses or ordinary logs.
+2. Correlate a suppression to the exact `delivery_ledger` row through `delivery_ledger_id` and `provider_result_id`. Do not infer member identity from the current email address or from an unmatched provider event.
+3. Verify the provider's event in its dashboard and confirm the event type, timestamp, sender, and provider message ID. A 2xx webhook response alone is not proof of inbox delivery.
+4. For hard bounces, complaints, or provider suppressions, keep the member blocked while the evidence is reviewed. A support request or address change alone is not sufficient to clear the block.
+5. A future remediation must require documented owner authorization, independent confirmation of corrected address/consent and provider state, and an audited, least-privilege database operation with before/after evidence. No such suppression-clear operation is implemented; do not manually delete or edit suppression/event rows.
+6. Preserve original provider events. Corrections must be additive audit records, not deletion or mutation of the evidence that caused the stop.
 
 ## Release gate
 
