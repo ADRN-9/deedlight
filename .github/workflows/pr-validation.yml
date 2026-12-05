@@ -68,6 +68,9 @@ jobs:
       - name: Provider webhook security assertions
         run: node scripts/verify-provider-webhook.mjs
 
+      - name: Delivery global kill-switch security assertions
+        run: node scripts/verify-delivery-global-kill-switch.mjs
+
       - name: Auth pgcrypto schema-qualification assertions
         run: node scripts/verify-auth-pgcrypto-schema-qualification.mjs
 
