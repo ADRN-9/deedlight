@@ -110,7 +110,7 @@ begin
     raise exception 'Provider event fields are invalid.' using errcode = '22023';
   end if;
 
-  if (p_event_type = 'email.bounced' and p_bounce_class not in ('hard', 'soft'))
+  if (p_event_type = 'email.bounced' and (p_bounce_class is null or p_bounce_class not in ('hard', 'soft')))
      or (p_event_type <> 'email.bounced' and p_bounce_class is not null) then
     raise exception 'Provider bounce classification is invalid.' using errcode = '22023';
   end if;
