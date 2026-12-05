@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { webcrypto } from "node:crypto";
+
+import {
+  parseResendProviderEvent,
+  verifyResendWebhookSignature,
+} from "../lib/delivery/resend-webhook.ts";
+
+if (!globalThis.crypto) globalThis.crypto = webcrypto;
+
+const secretBytes = Buffer.from("deedlight-test-webhook-secret-32-bytes", "utf8");
+const secret = `whsec_${secretBytes.toString("base64")}`;
+const nowSeconds = 1_800_000_000;
+
+async function signedHeaders(payload, overrides = {}) {
+  const id = "evt_test_123";
+  const timestamp = String(nowSeconds);
+  const key = await webcrypto.subtle.importKey(
+    "raw",
+    secretBytes,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await webcrypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(`${id}.${timestamp}.${payload}`),
+  );
+  return {
+    id,
+    timestamp,
+    signature: `v1,${Buffer.from(signature).toString("base64")}`,
+    ...overrides,
+  };
+}
+
+function payload(type, data = {}) {
+  return JSON.stringify({
+    type,
+    created_at: "2026-12-05T08:00:00.000Z",
+    data: {
+      email_id: "re_123456789",
+      to: ["member@example.test"],
+      ...data,
+    },
+  });
+}
+
+test("Resend webhook accepts a valid signature over the exact raw body", async () => {
+  const body = payload("email.delivered");
+  const headers = await signedHeaders(body);
+  assert.equal(await verifyResendWebhookSignature({
+    payload: body,
+    webhookSecret: secret,
+    ...headers,
+    nowSeconds,
+  }), true);
+});
+
+test("Resend webhook accepts any valid v1 signature in a multi-signature header", async () => {
+  const body = payload("email.delivered");
+  const headers = await signedHeaders(body);
+  assert.equal(await verifyResendWebhookSignature({
+    payload: body,
+    webhookSecret: secret,
+    ...headers,
+    signature: `v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= ${headers.signature}`,
+    nowSeconds,
+  }), true);
+});
+
+test("Resend webhook rejects modified bodies and wrong secrets", async () => {
+  const body = payload("email.delivered");
+  const headers = await signedHeaders(body);
+  assert.equal(await verifyResendWebhookSignature({
+    payload: `${body} `,
+    webhookSecret: secret,
+    ...headers,
+    nowSeconds,
+  }), false);
+  assert.equal(await verifyResendWebhookSignature({
+    payload: body,
+    webhookSecret: `whsec_${Buffer.from("different secret bytes 123456789").toString("base64")}`,
+    ...headers,
+    nowSeconds,
+  }), false);
+});
+
+test("Resend webhook rejects stale timestamps and malformed signature headers", async () => {
+  const body = payload("email.delivered");
+  const headers = await signedHeaders(body);
+  assert.equal(await verifyResendWebhookSignature({
+    payload: body,
+    webhookSecret: secret,
+    ...headers,
+    nowSeconds: nowSeconds + 301,
+  }), false);
+  assert.equal(await verifyResendWebhookSignature({
+    payload: body,
+    webhookSecret: secret,
+    ...headers,
+    signature: "v2,invalid",
+    nowSeconds,
+  }), false);
+  assert.equal(await verifyResendWebhookSignature({
+    payload: body,
+    webhookSecret: secret,
+    ...headers,
+    id: "bad id with spaces",
+    nowSeconds,
+  }), false);
+});
+
+test("Resend webhook rejects missing, malformed and undersized secrets", async () => {
+  const body = payload("email.delivered");
+  const headers = await signedHeaders(body);
+  for (const webhookSecret of ["", "wrong_prefix_secret", "whsec_not-base64", `whsec_${Buffer.from("short").toString("base64")}`]) {
+    assert.equal(await verifyResendWebhookSignature({
+      payload: body,
+      webhookSecret,
+      ...headers,
+      nowSeconds,
+    }), false);
+  }
+});
+
+test("permanent Resend bounce is classified as a hard bounce", () => {
+  const event = parseResendProviderEvent("evt_hard", payload("email.bounced", {
+    bounce: { type: "Permanent", subType: "General", message: "redacted" },
+  }));
+  assert.equal(event?.bounceClass, "hard");
+  assert.equal(event?.eventType, "email.bounced");
+  assert.equal(event?.recipientEmail, "member@example.test");
+});
+
+test("transient Resend bounce is classified as a soft bounce", () => {
+  const event = parseResendProviderEvent("evt_soft", payload("email.bounced", {
+    bounce: { type: "Transient", subType: "MailboxFull", message: "redacted" },
+  }));
+  assert.equal(event?.bounceClass, "soft");
+});
+
+test("provider complaint is represented as a distinct event without storing its payload", () => {
+  const event = parseResendProviderEvent("evt_complaint", payload("email.complained"));
+  assert.equal(event?.eventType, "email.complained");
+  assert.equal(event?.bounceClass, null);
+  assert.equal("rawPayload" in (event ?? {}), false);
+});
+
+test("delivered and delayed events never become bounce suppressions", () => {
+  for (const type of ["email.delivered", "email.delivery_delayed"]) {
+    const event = parseResendProviderEvent(`evt_${type}`, payload(type));
+    assert.equal(event?.eventType, type);
+    assert.equal(event?.bounceClass, null);
+  }
+});
+
+test("unsupported provider events are acknowledged without mutation", () => {
+  assert.equal(parseResendProviderEvent("evt_opened", payload("email.opened")), null);
+});
+
+test("malformed supported events fail closed", () => {
+  assert.throws(() => parseResendProviderEvent("evt_bad", "{"));
+  assert.throws(() => parseResendProviderEvent("evt_bad", payload("email.bounced")));
+  assert.throws(() => parseResendProviderEvent("evt_bad", payload("email.bounced", {
+    bounce: { type: "Unknown" },
+  })));
+  assert.throws(() => parseResendProviderEvent("evt_bad", payload("email.delivered", {
+    to: ["one@example.test", "two@example.test"],
+  })));
+  assert.throws(() => parseResendProviderEvent("evt_bad", payload("email.delivered", {
+    to: ["not-an-email"],
+  })));
+});
+
+test("provider event payload timestamps and identifiers are validated", () => {
+  const invalidTime = JSON.stringify({
+    type: "email.delivered",
+    created_at: "not-a-date",
+    data: { email_id: "re_1", to: ["member@example.test"] },
+  });
+  assert.throws(() => parseResendProviderEvent("evt_bad", invalidTime));
+  assert.throws(() => parseResendProviderEvent("evt_bad", payload("email.delivered", {
+    email_id: "",
+  })));
+});
+
+test("provider event body size is bounded", () => {
+  assert.throws(() => parseResendProviderEvent("evt_big", " ".repeat(64 * 1024 + 1)));
+});
