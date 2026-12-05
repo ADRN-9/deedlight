@@ -120,7 +120,7 @@ expect(Array.isArray(wranglerConfig.triggers?.crons), "Wrangler cron configurati
 expect(wranglerConfig.triggers.crons.length === 0, "Production cron triggers must remain disabled before rollout");
 
 function normalizeSql(value) {
-  return value.replace(/\$[A-Za-z_][A-Za-z0-9_]*\$/g, () => "$").replace(/\s+/g, " ").trim().toLowerCase();
+  return value.replace(/\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$/g, "dollarquote").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 function functionDefinition(source, name) {

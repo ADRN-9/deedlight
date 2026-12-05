@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "\${DATABASE_URL:?DATABASE_URL is required}"
+: "${DATABASE_URL:?DATABASE_URL is required}"
 command -v psql >/dev/null 2>&1 || { echo "psql is required" >&2; exit 2; }
 
 readonly TMP_DIR="$(mktemp -d)"
@@ -20,7 +20,7 @@ expect_rejected() {
 expect_rejected shell_without_opt_in \
   env -u DEEDLIGHT_TEST_DISPOSABLE bash scripts/test-atomic-delivery-transport-concurrency.sh
 
-readonly WRONG_DATABASE_URL="\${DATABASE_URL%/*}/postgres"
+readonly WRONG_DATABASE_URL="${DATABASE_URL%/*}/postgres"
 expect_rejected shell_unknown_database \
   env DEEDLIGHT_TEST_DISPOSABLE=1 DATABASE_URL="$WRONG_DATABASE_URL" \
   bash scripts/test-atomic-delivery-transport-concurrency.sh
