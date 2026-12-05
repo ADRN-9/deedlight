@@ -95,7 +95,7 @@ returns table (
 language plpgsql
 security definer
 set search_path = public, auth, pg_temp
-as $
+as $$
 begin
   if auth.uid() is null or not public.is_admin() then
     raise exception 'Database-backed admin access is required.'
@@ -113,7 +113,7 @@ begin
   order by e.created_at desc, e.id desc
   limit p_limit;
 end;
-$;
+$$;
 
 revoke all privileges
 on function public.get_delivery_switch_audit(integer)
