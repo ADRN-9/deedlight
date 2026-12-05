@@ -549,7 +549,7 @@ run_sql -c "drop trigger deedlight_test_raise_transport on public.delivery_ledge
 
 # Claim expiry while waiting for the profile lock is synchronized, not time-based.
 reset_member_state
-IFS='|' read -r job_id token < <(create_claimed_job "2027-01-11")
+IFS='|' read -r job_id token < <(create_claimed_job "2027-02-01")
 create_barrier "expiry-profile-lock"
 run_named_sql "deedlight-expiry-lock-holder" "$TMP_DIR/expiry-lock-holder.out" <<SQL &
 begin;
@@ -572,7 +572,7 @@ fi
 grep -Fq "Delivery claim is not authorized" "$TMP_DIR/expiry-transport.out"
 
 # Stale claim tokens fail closed while a different token owns a live lease.
-IFS='|' read -r stale_job_id stale_token < <(create_claimed_job "2027-01-18")
+IFS='|' read -r stale_job_id stale_token < <(create_claimed_job "2027-02-08")
 if run_named_sql "deedlight-stale-token" "$TMP_DIR/stale-token.out" <<SQL
 set role service_role;
 select public.begin_delivery_transport('$stale_job_id'::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid);
