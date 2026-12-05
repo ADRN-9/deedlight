@@ -109,6 +109,15 @@ SQL
   printf '%s\n' "$result"
 }
 
+create_sent_provider_result() {
+  local key="$1" provider_result_id="$2"
+  run_sql -c "insert into public.delivery_ledger
+    (user_id,kind,delivery_key,scheduled_for,state,sent_at,provider_result_id)
+    values ('$USER_ID'::uuid,'weekly_newsletter','weekly:provider-result:$key',
+      clock_timestamp()-interval '1 hour','sent',
+      clock_timestamp()-interval '1 hour','$provider_result_id')"
+}
+
 create_daily_claimed_job() {
   local offset="$1" day result
   day="$(run_sql -c "select (timezone('UTC',clock_timestamp())::date - $offset::integer)::text")"
@@ -631,6 +640,7 @@ grep -Fq "40P01" "$TMP_DIR/deadlock-a.out" "$TMP_DIR/deadlock-b.out"
 # Provider-event suppression and transport-start share one per-member lock.
 # Event wins: a complaint committed first must cancel a waiting transport.
 reset_member_state
+create_sent_provider_result "event-first" "re-event-first"
 IFS='|' read -r event_first_job event_first_token < <(create_claimed_job "2027-03-01")
 create_barrier "provider-event-first"
 run_named_sql "deedlight-provider-event-first" "$TMP_DIR/provider-event-first.out" <<SQL &
@@ -659,6 +669,7 @@ run_sql -c "delete from public.delivery_recipient_suppressions where user_id='$U
 # Transport wins: an event waits for the in-flight authorization transaction.
 # The first authorization may complete, but every subsequent attempt is blocked.
 reset_member_state
+create_sent_provider_result "transport-first" "re-event-after-transport"
 IFS='|' read -r transport_first_job transport_first_token < <(create_claimed_job "2027-03-08")
 create_barrier "provider-transport-first"
 run_sql <<SQL
