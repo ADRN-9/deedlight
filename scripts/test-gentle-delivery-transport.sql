@@ -18,6 +18,7 @@ as $invitation_fixture$
 $invitation_fixture$;
 
 \ir ../supabase/migrations/202612040023_atomic_delivery_transport_authorization.sql
+\ir ../supabase/migrations/202612050024_resend_provider_event_suppression.sql
 
 do $initial_transport_test$
 begin
@@ -420,6 +421,8 @@ values ('00000000-0000-0000-0000-000000000007', 'delivery-admin@example.test', c
 update public.profiles
 set role = 'admin', is_suspended = false
 where user_id = '00000000-0000-0000-0000-000000000007';
+
+\\ir test-provider-event-suppression.sql
 
 create table if not exists public.deedlight_test_barriers (
   barrier_name text primary key,
