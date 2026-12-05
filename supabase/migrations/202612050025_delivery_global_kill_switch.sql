@@ -188,6 +188,7 @@ declare
   v_job public.delivery_ledger%rowtype;
   v_authorized boolean := false;
   v_recipient_suppressed boolean := false;
+  v_soft_bounce_cooldown boolean := false;
   v_now timestamptz;
   v_started_at timestamptz;
   v_recipient_email text;
@@ -300,6 +301,13 @@ begin
     where s.user_id = v_user_id
   ) into v_recipient_suppressed;
 
+  select exists (
+    select 1
+    from public.delivery_recipient_soft_bounce_cooldowns c
+    where c.user_id = v_user_id
+      and c.cooldown_until > clock_timestamp()
+  ) into v_soft_bounce_cooldown;
+
   if v_kind = 'daily_reminder' then
     v_authorized :=
       v_has_daily
@@ -335,7 +343,9 @@ begin
       );
   end if;
 
-  v_authorized := v_authorized and not v_recipient_suppressed;
+  v_authorized := v_authorized
+    and not v_recipient_suppressed
+    and not v_soft_bounce_cooldown;
 
   v_now := clock_timestamp();
   if v_job.claim_expires_at <= v_now then
@@ -352,6 +362,7 @@ begin
       next_attempt_at = null,
       error_code = case
         when v_recipient_suppressed then 'provider_recipient_suppressed'
+        when v_soft_bounce_cooldown then 'provider_soft_bounce_cooldown'
         else 'authorization_revoked'
       end,
       updated_at = v_now
