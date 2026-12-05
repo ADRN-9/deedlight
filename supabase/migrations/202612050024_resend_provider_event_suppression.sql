@@ -68,7 +68,7 @@ create table public.delivery_recipient_soft_bounce_cooldowns (
   last_bounce_at timestamptz not null,
   cooldown_until timestamptz not null,
   constraint delivery_soft_bounce_window_check check (last_bounce_at >= window_started_at),
-  constraint delivery_soft_bounce_cooldown_check check (cooldown_until > last_bounce_at)
+  constraint delivery_soft_bounce_cooldown_check check (cooldown_until > window_started_at)
 );
 
 alter table public.delivery_provider_events
