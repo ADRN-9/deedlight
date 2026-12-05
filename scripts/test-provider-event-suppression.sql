@@ -471,9 +471,10 @@ begin
   if not exists (
     select 1 from public.delivery_recipient_soft_bounce_cooldowns
     where user_id = '00000000-0000-0000-0000-000000000001'
-      and cooldown_until > clock_timestamp()
+      and soft_bounce_count >= 4
+      and cooldown_until <= clock_timestamp()
   ) then
-    raise exception 'Soft-bounce cooldown state was not persisted.';
+    raise exception 'Expired soft-bounce cooldown audit state was not retained.';
   end if;
 
   if (select count(*) from public.delivery_provider_events
