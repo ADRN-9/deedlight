@@ -284,7 +284,7 @@ wait_for_activity "deedlight-auth-unconfirmed-transport" "begin_delivery_transpo
 release_barrier "auth-email-unconfirmed"
 wait "$holder_pid"
 wait "$transport_pid"
-assert_outcome "$TMP_DIR/auth-email-unconfirmed-transport.out" "cancelled"
+assert_outcome "$TMP_DIR/auth-unconfirmed-transport.out" "cancelled"
 IFS='|' read -r job_id token < <(create_claimed_job "2027-02-01")
 run_sql -c "update auth.users set email='   ',email_confirmed_at=clock_timestamp() where id='$USER_ID'::uuid"
 run_transport "deedlight-auth-blank-email" "$job_id" "$token" "$TMP_DIR/auth-blank-email.out"
