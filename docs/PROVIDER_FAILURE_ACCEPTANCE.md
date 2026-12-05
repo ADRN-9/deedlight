@@ -1,44 +1,46 @@
 # Provider Failure and Delivery-Event Acceptance
 
-## Current executable boundary
+## Outbound provider boundary
 
-The Resend adapter is an outbound request adapter only. It classifies synchronous HTTP/network outcomes and sends a stable idempotency key derived from the logical delivery job. The worker separately bounds retries to five attempts and refuses another send once the 23-hour provider-idempotency safety horizon is reached.
+The Resend adapter sends one logical delivery with a stable key derived from delivery kind and ledger job ID. The worker separately bounds retries to five attempts and refuses another send at or beyond the 23-hour provider-idempotency safety horizon.
 
-The current repository does **not** contain a Resend webhook endpoint, Svix signature verification, provider-event deduplication, bounce/complaint persistence, or a suppression check in the final authorization-and-transport-start database boundary. HTTP 2xx therefore means only that the provider accepted the API request; it is not evidence of delivery or inbox placement.
+Mocked outbound acceptance is in `scripts/test-delivery-transport.mjs`. It covers retryable HTTP 408/429/5xx, permanent HTTP/authentication failures, definite and ambiguous 409 conflicts, network failures, timeouts, malformed/unreadable/oversized success responses, stable request keys and bodies, terminal failure behavior, and the provider retry horizon.
 
-Do not enable Production delivery until the asynchronous provider-event path is implemented and independently verified.
+The PostgreSQL reliability and transport suites cover bounded five-attempt exhaustion, expired claims, stale-token rejection, terminal-state preservation, consent withdrawal, suspension, Auth-trigger lock order, transaction rollback, and final transport authorization. The scheduler test covers `DELIVERY_ENABLED=false` as a no-work path.
 
-## Current mocked-provider acceptance coverage
+## Provider event ingress added in this increment
 
-`scripts/test-delivery-transport.mjs` exercises the outbound adapter and worker with injected fetch/gateway implementations. It must cover:
+- `POST /api/webhooks/resend` reads a bounded raw request body and verifies the Svix HMAC signature before parsing JSON.
+- The signature check requires `svix-id`, `svix-timestamp`, and `svix-signature`, enforces a five-minute timestamp tolerance, and accepts only a valid v1 signature.
+- Supported event types are `email.bounced`, `email.complained`, `email.delivered`, `email.delivery_delayed`, and `email.suppressed`. Unknown event types are acknowledged without mutation.
+- Resend `Permanent` bounces map to hard bounce; `Transient` bounces map to soft bounce. Hard bounces, complaints, and provider suppression create a durable recipient-level stop. Soft bounce, delivered, and delayed events are recorded without permanent suppression.
+- Provider event IDs are unique. Exact replays are idempotent; reuse with conflicting event content fails closed.
+- Event records contain provider IDs, event type, mapped member ID, bounce class, and event timestamps—not recipient email or raw provider payload.
+- Event and suppression tables have RLS enabled and no direct grants to browser/service roles. The narrow security-definer RPC is executable by service_role only.
+- Event ingestion and final `begin_delivery_transport` authorization share a per-member transaction advisory lock. If suppression commits first, the claimed job is cancelled before transport. If final authorization commits first, an already-authorized external request may complete, but subsequent sends are suppressed.
 
-- HTTP 408, 429 and 5xx as retryable provider responses.
-- HTTP 400/404/422 and provider authentication rejection as permanent failures.
-- Resend 409 `concurrent_idempotent_requests` as retryable; a definite idempotency payload conflict as permanent; malformed conflict responses as ambiguous/retryable.
-- Network failure and request timeout without leaking provider/network details into error codes.
-- HTTP success with malformed JSON, unreadable body, missing/empty/oversized provider IDs as ambiguous, never confirmed sent.
-- Stable idempotency key and identical payload for repeated attempts of one logical job.
-- A permanent provider failure never becoming a sent ledger transition.
-- No retry when the next retry delay would reach or exceed the provider idempotency safety boundary.
-- Existing PostgreSQL tests retain the five-attempt terminal retry limit, stale-token rejection and bounded retry scheduling.
+## Executable tests
 
-These tests use mocked provider responses only. They do not call Resend or send email.
+- `scripts/test-provider-webhook.mjs`: mocked signature verification, stale/invalid signatures, modified payloads, malformed payloads, hard/soft classification, complaint, delivered/delayed events, unknown event types, recipient cardinality, and body-size limits.
+- `scripts/test-provider-event-suppression.sql`: disposable PostgreSQL coverage for hard bounce, soft bounce, complaint, provider suppression, replay deduplication, conflicting event IDs, rollback atomicity, least-privilege grants, and suppression cancelling a previously claimed delivery.
+- `scripts/verify-provider-webhook.mjs`: static security-boundary assertions.
+- `scripts/test-atomic-delivery-transport-concurrency.sh`: existing consent withdrawal, Auth email update, suspension, lock-order, expiry and stale-token race coverage.
 
-## Required asynchronous event acceptance before Production
+All provider interactions in CI are mocked. The webhook test does not contact Resend or send email.
 
-Implement a separate, narrowly scoped provider-event ingress and database boundary. At minimum:
+## Remaining acceptance gaps
 
-1. Verify the provider's webhook signature over the exact raw request body using the official signing scheme, enforce a bounded timestamp tolerance, and reject missing, malformed, stale, or invalid signatures before parsing or mutation.
-2. Accept only explicitly supported event types. Unknown event types must be acknowledged or rejected according to a documented safe policy and must never mutate consent or delivery state.
-3. Validate event identifiers, recipient addresses, message identifiers and event timestamps. Bound payload size and all persisted strings.
-4. Persist provider event IDs under a unique constraint so replayed webhook deliveries are idempotent.
-5. Record bounce and complaint signals in a private suppression model keyed to the correct recipient identity. Do not expose addresses or event payloads to browser roles or ordinary logs.
-6. Recheck suppression inside the same authoritative database transaction/lock boundary that authorizes transport. A queued job or a previously acquired claim must not bypass a newly received bounce/complaint.
-7. Define separate policies for hard bounce, soft bounce, complaint, delayed, delivered and transient provider events. Never infer delivery from API acceptance. Avoid treating a delayed/temporary event as a permanent suppression without an explicit policy.
-8. Prove concurrent event ingestion versus transport-start ordering, replay idempotency, duplicate/out-of-order events, cross-recipient isolation, authorization denial for browser roles, and fail-closed behavior on persistence/signature errors.
-9. Add negative tests proving forged, stale, malformed and unsupported events cannot mutate suppression state or authorize an outbound send.
-10. Add a documented operational process for reviewing suppression state and provider-event delivery failures without exposing member data.
+The code and disposable tests are an initial executable provider-event boundary, not Production acceptance. Still required:
+
+1. A separate concurrency test with two real PostgreSQL sessions racing a signed provider-event suppression against `begin_delivery_transport`, proving both possible lock orders.
+2. Explicit out-of-order event tests, including a delayed/delivered event arriving after a hard bounce or complaint; later non-suppression events must never clear suppression.
+3. Operational suppression review and a controlled member-support/remediation process. No automated suppression-clear RPC is provided.
+4. Review the account-level policy: suppression is currently keyed to the DeedLight member ID, so a hard bounce/complaint suppresses all DeedLight outbound email for that member, including after an email-address change. This is deliberately conservative and needs product/security owner confirmation.
+5. Provider dashboard configuration, webhook secret provisioning, signature verification against a real provider-signed sample, and delivery of provider events remain unperformed.
+6. Independent technical review and exact-head hosted CI must pass before this increment is accepted.
+
+The database stores a member identifier rather than the recipient address or raw payload. Access remains private. A Production decision must still consider the retention and operational handling of these event records.
 
 ## Release gate
 
-Bounce/complaint handling is **NOT IMPLEMENTED** and **NOT ACCEPTED** by the current mocked-provider suite. Production provider activation remains NO-GO until the signed ingress, durable event deduplication, suppression transaction, concurrency tests, and hosted CI evidence exist. No real provider activation or email sending is part of this work.
+Production provider activation remains **NO-GO**. HTTP 2xx from the send API is only provider acceptance, not proof of delivery or inbox placement. No real provider activation, email sending, credentials, hosted database mutation, deployment, merge, or Production operation is part of this work.
