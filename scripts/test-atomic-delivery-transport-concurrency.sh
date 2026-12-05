@@ -688,5 +688,54 @@ run_transport "deedlight-provider-transport-retry" "$transport_first_job" "$tran
 assert_outcome "$TMP_DIR/provider-transport-retry.out" "cancelled"
 run_sql -c "drop trigger deedlight_test_hold_provider_transport on public.delivery_ledger; drop function public.test_hold_provider_transport()"
 
+# Every lease transition must sample clock_timestamp only after it acquires the ledger row lock.
+assert_expired_after_ledger_lock() {
+  local label="$1" week="$2" function_name="$3" transition_sql="$4"
+  local job_id token holder_pid transition_pid
+  reset_member_state
+  IFS='|' read -r job_id token < <(create_claimed_job "$week")
+  create_barrier "$label"
+  run_named_sql "deedlight-$label-holder" "$TMP_DIR/$label-holder.out" <<SQL &
+begin;
+select id from public.delivery_ledger where id='$job_id'::uuid for update;
+select public.test_wait_for_barrier('$label');
+update public.delivery_ledger
+set claim_expires_at=clock_timestamp()-interval '1 second'
+where id='$job_id'::uuid and claim_token='$token'::uuid;
+commit;
+SQL
+  holder_pid=$!
+  wait_for_activity "deedlight-$label-holder" "test_wait_for_barrier" active
+  run_named_sql "deedlight-$label-transition" "$TMP_DIR/$label-transition.out" <<SQL &
+set role service_role;
+$transition_sql
+reset role;
+SQL
+  transition_pid=$!
+  wait_for_activity "deedlight-$label-transition" "$function_name" lock
+  release_barrier "$label"
+  wait "$holder_pid"
+  if wait "$transition_pid"; then
+    echo "Expired lease unexpectedly passed $function_name after a row-lock wait." >&2
+    exit 1
+  fi
+  grep -Fq "Delivery claim is not authorized" "$TMP_DIR/$label-transition.out" || {
+    echo "$function_name did not reject the expired lease after lock acquisition:" >&2
+    cat "$TMP_DIR/$label-transition.out" >&2
+    exit 1
+  }
+}
+
+assert_expired_after_ledger_lock "lease-authorize-after-lock" "2027-04-01" "authorize_delivery_job" \
+  "select public.authorize_delivery_job('$job_id'::uuid,'$token'::uuid);"
+assert_expired_after_ledger_lock "lease-retry-after-lock" "2027-04-08" "retry_delivery_job" \
+  "select public.retry_delivery_job('$job_id'::uuid,'$token'::uuid,clock_timestamp()+interval '1 minute','expired_lease_test');"
+assert_expired_after_ledger_lock "lease-sent-after-lock" "2027-04-15" "mark_delivery_sent" \
+  "select public.mark_delivery_sent('$job_id'::uuid,'$token'::uuid,'re-expired-lease-test');"
+assert_expired_after_ledger_lock "lease-failed-after-lock" "2027-04-22" "mark_delivery_failed" \
+  "select public.mark_delivery_failed('$job_id'::uuid,'$token'::uuid,'expired_lease_test');"
+assert_expired_after_ledger_lock "lease-release-after-lock" "2027-04-29" "release_delivery_claim" \
+  "select public.release_delivery_claim('$job_id'::uuid,'$token'::uuid,false);"
+
 echo "atomic_delivery_transport_concurrency: PASS"
-echo "Verified: consent withdrawal, Auth email and suspension races, rollback, expiry, stale tokens, deterministic 40P01, and provider-event/transport lock ordering in both directions."
+echo "Verified: consent withdrawal, Auth email and suspension races, rollback, post-lock lease expiry across authorize/retry/sent/failed/release, stale tokens, deterministic 40P01, and provider-event/transport lock ordering in both directions."
