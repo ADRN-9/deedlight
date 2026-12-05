@@ -99,6 +99,19 @@ begin
     null;
   end;
 
+  -- A later delivered event must never clear an earlier hard-bounce suppression.
+  v_result := public.record_resend_provider_event(
+    'evt-delivered-after-hard-001',
+    'email.delivered',
+    're-delivered-after-hard-001',
+    'signup-atomic@example.test',
+    null,
+    v_occurred_at + interval '1 minute'
+  );
+  if v_result->>'suppressed' <> 'false' then
+    raise exception 'Out-of-order delivery telemetry unexpectedly changed suppression.';
+  end if;
+
   -- Soft/transient bounce is recorded but does not permanently suppress.
   v_result := public.record_resend_provider_event(
     'evt-soft-bounce-001',
