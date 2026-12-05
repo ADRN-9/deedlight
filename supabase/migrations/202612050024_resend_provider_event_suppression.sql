@@ -237,7 +237,7 @@ begin
       and delivery_ledger_id is null
     returning id
   loop
-    v_suppressed := public.apply_resend_provider_event_effects(v_event_id);
+    perform public.apply_resend_provider_event_effects(v_event_id);
   end loop;
 
   return new;
@@ -360,7 +360,7 @@ begin
   end if;
 
   if v_event_id is not null and v_delivery_ledger_id is not null then
-    perform public.apply_resend_provider_event_effects(v_event_id);
+    v_suppressed := public.apply_resend_provider_event_effects(v_event_id);
   end if;
 
   return jsonb_build_object(
