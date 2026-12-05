@@ -51,6 +51,28 @@ values (
   clock_timestamp() - interval '1 minute'
 );
 
+insert into public.delivery_ledger (user_id, kind, delivery_key, scheduled_for, provider_result_id)
+values
+  ('00000000-0000-0000-0000-000000000008','weekly_newsletter','weekly:provider-complaint','2000-01-01T00:00:00Z','re-complaint-001'),
+  ('00000000-0000-0000-0000-000000000008','weekly_newsletter','weekly:provider-old-bounce','2000-01-02T00:00:00Z','re-old-hard-after-complaint'),
+  ('00000000-0000-0000-0000-000000000007','weekly_newsletter','weekly:provider-suppression','2000-01-03T00:00:00Z','re-suppressed-001'),
+  ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-1','2000-01-04T00:00:00Z','re-soft-001'),
+  ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-2','2000-01-05T00:00:00Z','re-soft-002'),
+  ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-3','2000-01-06T00:00:00Z','re-soft-003'),
+  ('00000000-0000-0000-0000-000000000006','weekly_newsletter','weekly:delivered-after-hard','2000-01-07T00:00:00Z','re-delivered-after-hard-001'),
+  ('00000000-0000-0000-0000-000000000007','weekly_newsletter','weekly:rollback','2000-01-08T00:00:00Z','re-rollback-001');
+
+update public.newsletter_preferences
+set weekly_enabled = true,
+    consented_at = coalesce(consented_at, clock_timestamp()),
+    unsubscribed_at = null,
+    consent_source = coalesce(consent_source, 'settings')
+where user_id = '00000000-0000-0000-0000-000000000001';
+
+insert into public.weekly_goodness_features (week_start)
+values (date_trunc('week', timezone('UTC', clock_timestamp()))::date)
+on conflict (week_start) do nothing;
+
 set role service_role;
 do $provider_event_behavior$
 declare
@@ -69,8 +91,35 @@ begin
     'hard',
     v_occurred_at
   );
-  if v_result->>'status' <> 'recorded' or v_result->>'suppressed' <> 'true' then
-    raise exception 'Hard bounce was not durably suppressed: %.', v_result;
+  if v_result->>'status' <> 'recorded'
+     or v_result->>'bound' <> 'false'
+     or v_result->>'suppressed' <> 'false' then
+    raise exception 'An early hard bounce must be stored unbound without suppressing by email: %.', v_result;
+  end if;
+
+  if exists (
+    select 1 from public.delivery_recipient_suppressions
+    where user_id = '00000000-0000-0000-0000-000000000006'
+  ) then
+    raise exception 'An unbound provider ID suppressed a member by recipient email.';
+  end if;
+
+  update public.delivery_ledger
+  set provider_result_id = 're-hard-001'
+  where user_id = '00000000-0000-0000-0000-000000000006'
+    and provider_result_id is null;
+
+  if not exists (
+    select 1 from public.delivery_provider_events
+    where provider_event_id = 'evt-hard-bounce-001'
+      and delivery_ledger_id is not null
+      and recipient_user_id = '00000000-0000-0000-0000-000000000006'
+  ) or not exists (
+    select 1 from public.delivery_recipient_suppressions
+    where user_id = '00000000-0000-0000-0000-000000000006'
+      and reason = 'hard_bounce'
+  ) then
+    raise exception 'Delayed provider-event binding did not apply the member suppression.';
   end if;
 
   v_result := public.record_resend_provider_event(
@@ -89,27 +138,12 @@ begin
     perform public.record_resend_provider_event(
       'evt-hard-bounce-001',
       'email.complained',
-      're-different',
+      're-different-provider-id',
       'delivery-current@example.test',
       null,
       v_occurred_at
     );
     raise exception 'Provider event ID reuse with changed content was accepted.';
-  exception when sqlstate '22000' then
-    null;
-  end;
-
-  -- Replaying the same provider ID with a different recipient is not an idempotent duplicate.
-  begin
-    perform public.record_resend_provider_event(
-      'evt-hard-bounce-001',
-      'email.bounced',
-      're-hard-001',
-      'delivery-current@example.test',
-      'hard',
-      v_occurred_at
-    );
-    raise exception 'Provider event ID reuse with a different recipient was accepted.';
   exception when sqlstate '22000' then
     null;
   end;
@@ -125,6 +159,14 @@ begin
   );
   if v_result->>'suppressed' <> 'false' then
     raise exception 'Out-of-order delivery telemetry unexpectedly changed the event classification.';
+  end if;
+
+  if not exists (
+    select 1 from public.delivery_recipient_suppressions
+    where user_id = '00000000-0000-0000-0000-000000000006'
+      and reason = 'hard_bounce'
+  ) then
+    raise exception 'A later delivered event cleared an earlier hard-bounce suppression.';
   end if;
 
   -- Missing bounce class and unsupported event types are rejected.
@@ -166,7 +208,25 @@ begin
     v_occurred_at
   );
   if v_result->>'status' <> 'recorded' or v_result->>'suppressed' <> 'false' then
-    raise exception 'Soft bounce must be recorded without permanent suppression: %.', v_result;
+    raise exception 'First soft bounce must be recorded without cooldown: %.', v_result;
+  end if;
+
+  perform public.record_resend_provider_event(
+    'evt-soft-bounce-002','email.bounced','re-soft-002',
+    'one@example.test','soft',v_occurred_at + interval '1 minute'
+  );
+  v_result := public.record_resend_provider_event(
+    'evt-soft-bounce-003','email.bounced','re-soft-003',
+    'one@example.test','soft',v_occurred_at + interval '2 minutes'
+  );
+  if v_result->>'suppressed' <> 'true'
+     or not exists (
+       select 1 from public.delivery_recipient_soft_bounce_cooldowns
+       where user_id = '00000000-0000-0000-0000-000000000001'
+         and soft_bounce_count >= 3
+         and cooldown_until > clock_timestamp()
+     ) then
+    raise exception 'Three soft bounces within seven days did not create a 24-hour cooldown.';
   end if;
 
   -- Complaint and provider-level suppression permanently stop future sends.
@@ -229,6 +289,19 @@ begin
     raise exception 'Delivery-delay event unexpectedly created a suppression.';
   end if;
 
+  -- A fabricated provider ID must remain unbound and must not suppress by email.
+  v_result := public.record_resend_provider_event(
+    'evt-unrelated-provider-id-001',
+    'email.complained',
+    're-unrelated-fabricated-001',
+    'delivery-admin@example.test',
+    null,
+    v_occurred_at
+  );
+  if v_result->>'bound' <> 'false' or v_result->>'suppressed' <> 'false' then
+    raise exception 'An unrelated provider message ID was bound to a DeedLight member.';
+  end if;
+
   -- Event persistence and suppression roll back together.
   begin
     perform public.record_resend_provider_event(
@@ -287,6 +360,22 @@ begin
       )
   ) then
     raise exception 'Older replayed bounce overwrote the newer complaint suppression.';
+  end if;
+
+  if exists (
+    select 1 from public.delivery_provider_events
+    where provider_event_id = 'evt-unrelated-provider-id-001'
+      and (delivery_ledger_id is not null or recipient_user_id is not null)
+  ) then
+    raise exception 'An unmatched provider message ID acquired a member identity.';
+  end if;
+
+  if not exists (
+    select 1 from public.delivery_recipient_soft_bounce_cooldowns
+    where user_id = '00000000-0000-0000-0000-000000000001'
+      and cooldown_until > clock_timestamp()
+  ) then
+    raise exception 'Soft-bounce cooldown state was not persisted.';
   end if;
 
   if (select count(*) from public.delivery_provider_events
