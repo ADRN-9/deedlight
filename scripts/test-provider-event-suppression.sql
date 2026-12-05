@@ -123,13 +123,8 @@ begin
     null,
     v_occurred_at + interval '1 minute'
   );
-  if v_result->>'suppressed' <> 'false'
-     or not exists (
-       select 1 from public.delivery_recipient_suppressions
-       where user_id = '00000000-0000-0000-0000-000000000006'
-         and reason = 'hard_bounce'
-     ) then
-    raise exception 'Out-of-order delivery telemetry unexpectedly cleared hard-bounce suppression.';
+  if v_result->>'suppressed' <> 'false' then
+    raise exception 'Out-of-order delivery telemetry unexpectedly changed the event classification.';
   end if;
 
   -- Missing bounce class and unsupported event types are rejected.
@@ -197,15 +192,6 @@ begin
     'hard',
     v_occurred_at - interval '1 minute'
   );
-  if not exists (
-    select 1 from public.delivery_recipient_suppressions
-    where user_id = '00000000-0000-0000-0000-000000000008'
-      and reason = 'complaint'
-      and last_suppressed_at = v_occurred_at
-  ) then
-    raise exception 'Older replayed bounce overwrote the newer complaint suppression.';
-  end if;
-
   v_result := public.record_resend_provider_event(
     'evt-provider-suppressed-001',
     'email.suppressed',
@@ -282,6 +268,26 @@ reset role;
 
 do $provider_event_persistence$
 begin
+  if not exists (
+    select 1 from public.delivery_recipient_suppressions
+    where user_id = '00000000-0000-0000-0000-000000000006'
+      and reason = 'hard_bounce'
+  ) then
+    raise exception 'Out-of-order delivered event cleared an earlier hard-bounce suppression.';
+  end if;
+
+  if not exists (
+    select 1 from public.delivery_recipient_suppressions
+    where user_id = '00000000-0000-0000-0000-000000000008'
+      and reason = 'complaint'
+      and last_suppressed_at = (
+        select occurred_at from public.delivery_provider_events
+        where provider_event_id = 'evt-complaint-001'
+      )
+  ) then
+    raise exception 'Older replayed bounce overwrote the newer complaint suppression.';
+  end if;
+
   if (select count(*) from public.delivery_provider_events
       where provider_event_id = 'evt-hard-bounce-001') <> 1 then
     raise exception 'Duplicate provider event created multiple event rows.';
