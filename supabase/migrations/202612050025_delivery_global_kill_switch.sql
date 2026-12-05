@@ -36,7 +36,7 @@ returns boolean
 language plpgsql
 security definer
 set search_path = public, auth, pg_temp
-as $
+as $$
 declare
   v_actor uuid := auth.uid();
   v_reason text := btrim(coalesce(p_reason, ''));
@@ -75,7 +75,7 @@ begin
 
   return p_enabled;
 end;
-$;
+$$;
 
 revoke all privileges
 on function public.set_delivery_enabled(boolean, text)
