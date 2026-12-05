@@ -1,4 +1,7 @@
 \set ON_ERROR_STOP on
+\set deedlight_expected_database deedlight_transport_test
+\ir test-disposable-database-preflight.sql
+
 
 \ir test-delivery-reliability-terminals.sql
 \ir ../supabase/migrations/202609230021_gentle_delivery_transport.sql
@@ -103,29 +106,85 @@ begin
 end;
 $initial_transport_test$;
 
--- Exercise the signup trigger's canonical profile -> newsletter-preference order.
+do $fixture_identity_preflight$
+begin
+  if exists (
+    select 1 from auth.users
+    where id in (
+      '00000000-0000-0000-0000-000000000006',
+      '00000000-0000-0000-0000-000000000007',
+      '00000000-0000-0000-0000-000000000021',
+      '00000000-0000-0000-0000-000000000022'
+    )
+  ) then
+    raise exception 'Refusing fixture setup: a reserved Deedlight test identity already exists.';
+  end if;
+end;
+$fixture_identity_preflight$;
+
+-- Recreate the production Auth trigger stack in this disposable fixture.
 alter table auth.users
   add column if not exists raw_user_meta_data jsonb not null default '{}'::jsonb;
 
-create or replace function public.test_atomic_signup_profile()
+alter table public.profiles
+  add column if not exists username text,
+  add column if not exists display_name text not null default 'Deedlight member';
+
+-- This definition is kept byte-for-byte aligned with migration 009.
+create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
-as $signup$
+security definer
+set search_path = public, auth
+as $
 begin
-  insert into public.profiles (user_id, is_suspended)
-  values (new.id, false);
+  insert into public.profiles (
+    user_id,
+    username,
+    display_name
+  )
+  values (
+    new.id,
+    'member-' || encode(gen_random_bytes(8), 'hex'),
+    coalesce(
+      nullif(new.raw_user_meta_data->>'display_name', ''),
+      split_part(new.email, '@', 1),
+      'Deedlight member'
+    )
+  )
+  on conflict (user_id) do nothing;
+
   return new;
 end;
-$signup$;
+$;
 
-drop trigger if exists on_auth_user_created on auth.users;
+do $auth_trigger_fixture$
+begin
+  if exists (
+    select 1 from pg_trigger
+    where tgrelid = 'auth.users'::regclass
+      and not tgisinternal
+      and tgname in (
+        'on_auth_user_created',
+        'on_auth_user_growth_insert',
+        'on_auth_user_growth_email_confirmed'
+      )
+  ) then
+    raise exception 'Unexpected Auth trigger already exists in disposable fixture.';
+  end if;
+end;
+$auth_trigger_fixture$;
+
 create trigger on_auth_user_created
 after insert on auth.users
-for each row execute function public.test_atomic_signup_profile();
+for each row execute function public.handle_new_user();
 
-drop trigger if exists on_auth_user_growth_insert on auth.users;
 create trigger on_auth_user_growth_insert
 after insert on auth.users
+for each row execute function public.handle_growth_signup();
+
+create trigger on_auth_user_growth_email_confirmed
+after update of email_confirmed_at on auth.users
 for each row execute function public.handle_growth_signup();
 
 insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data)
@@ -357,13 +416,11 @@ as $is_admin$
 $is_admin$;
 
 insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data)
-values ('00000000-0000-0000-0000-000000000007', 'delivery-admin@example.test', clock_timestamp(), '{}'::jsonb)
-on conflict (id) do update
-set email = excluded.email, email_confirmed_at = excluded.email_confirmed_at;
+values ('00000000-0000-0000-0000-000000000007', 'delivery-admin@example.test', clock_timestamp(), '{}'::jsonb);
 
-insert into public.profiles (user_id, is_suspended, role)
-values ('00000000-0000-0000-0000-000000000007', false, 'admin')
-on conflict (user_id) do update set role = 'admin', is_suspended = false;
+update public.profiles
+set role = 'admin', is_suspended = false
+where user_id = '00000000-0000-0000-0000-000000000007';
 
 create table if not exists public.deedlight_test_barriers (
   barrier_name text primary key,

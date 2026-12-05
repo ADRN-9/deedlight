@@ -1,12 +1,52 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "$DATABASE_URL"
+: "\${DATABASE_URL:?DATABASE_URL is required}"
+if [[ "\${DEEDLIGHT_TEST_DISPOSABLE:-}" != "1" ]]; then
+  echo "Refusing Deedlight concurrency tests: DEEDLIGHT_TEST_DISPOSABLE=1 is required." >&2
+  exit 3
+fi
 command -v psql >/dev/null 2>&1 || { echo "psql is required" >&2; exit 2; }
 
 readonly USER_ID="00000000-0000-0000-0000-000000000002"
 readonly DAILY_USER_ID="00000000-0000-0000-0000-000000000001"
 readonly ADMIN_ID="00000000-0000-0000-0000-000000000007"
+readonly PREFLIGHT_DATABASE="$(psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 -c "
+select case
+  when current_database() = 'deedlight_transport_test'
+   and current_setting('server_version_num')::integer between 160000 AND 169999
+   and (
+     select shobj_description(oid, 'pg_database')
+     from pg_database where datname = current_database()
+   ) = 'DEEDLIGHT_DISPOSABLE_TEST_ONLY'
+  then 'approved' else 'rejected'
+end
+")"
+if [[ "$PREFLIGHT_DATABASE" != "approved" ]]; then
+  echo "Refusing Deedlight concurrency tests: unapproved database identity or missing disposable marker." >&2
+  exit 3
+fi
+readonly PREFLIGHT_IDENTITIES="$(psql "$DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 -c "
+select case
+  when (select email from auth.users where id = '$USER_ID'::uuid) = 'two@example.test'
+   and (select email from auth.users where id = '$DAILY_USER_ID'::uuid) = 'one@example.test'
+   and (select email from auth.users where id = '$ADMIN_ID'::uuid) = 'delivery-admin@example.test'
+   and (select role from public.profiles where user_id = '$ADMIN_ID'::uuid) = 'admin'
+   and not exists (
+     select 1 from auth.users
+     where id in (
+       '00000000-0000-0000-0000-000000000021',
+       '00000000-0000-0000-0000-000000000022'
+     )
+   )
+  then 'approved' else 'rejected'
+end
+")"
+if [[ "$PREFLIGHT_IDENTITIES" != "approved" ]]; then
+  echo "Refusing Deedlight concurrency tests: fixed test identities are missing, unexpected, or already occupied." >&2
+  exit 3
+fi
+
 readonly TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -238,31 +278,81 @@ wait "$mutation_pid"
 assert_outcome "$TMP_DIR/transport-first.out" "started"
 run_sql -c "drop trigger deedlight_test_hold_transport on public.delivery_ledger; drop function public.test_hold_transport_update()"
 
-# Auth email replacement racing final authorization returns the replacement address.
+# Prove auth.users -> profile -> preference -> ledger using the real email-confirmation trigger.
 reset_member_state
 IFS='|' read -r job_id token < <(create_claimed_job "2026-12-21")
-create_barrier "auth-email-replacement"
-run_named_sql "deedlight-auth-email-holder" "$TMP_DIR/auth-email-holder.out" <<SQL &
+run_sql -c "update auth.users set email_confirmed_at=null where id='$USER_ID'::uuid"
+
+create_barrier "auth-trigger-profile-release"
+create_barrier "auth-update-before-confirmation"
+run_sql <<SQL
+create or replace function public.test_hold_auth_confirmation_update()
+returns trigger language plpgsql as \$trigger\$
+begin
+  if old.email_confirmed_at is null and new.email_confirmed_at is not null then
+    perform public.test_wait_for_barrier('auth-update-before-confirmation');
+  end if;
+  return new;
+end;
+\$trigger\$;
+do \$\$
+begin
+  if exists (
+    select 1 from pg_trigger
+    where tgrelid = 'auth.users'::regclass
+      and not tgisinternal
+      and tgname = 'deedlight_test_auth_confirmation_barrier'
+  ) then
+    raise exception 'Auth confirmation barrier trigger already exists.';
+  end if;
+end;
+\$\$;
+create trigger deedlight_test_auth_confirmation_barrier
+before update of email_confirmed_at on auth.users
+for each row execute function public.test_hold_auth_confirmation_update();
+SQL
+
+run_named_sql "deedlight-auth-profile-holder" "$TMP_DIR/auth-profile-holder.out" <<SQL &
 begin;
-select id from auth.users where id='$USER_ID'::uuid for update;
-update auth.users set email='recipient-replacement@example.test',email_confirmed_at=clock_timestamp()
-where id='$USER_ID'::uuid;
-select public.test_wait_for_barrier('auth-email-replacement');
+select user_id from public.profiles where user_id='$USER_ID'::uuid for update;
+select public.test_wait_for_barrier('auth-trigger-profile-release');
 commit;
 SQL
-holder_pid=$!
-wait_for_activity "deedlight-auth-email-holder" "test_wait_for_barrier" active
+profile_holder_pid=$!
+wait_for_activity "deedlight-auth-profile-holder" "test_wait_for_barrier" active
+
+run_named_sql "deedlight-auth-email-holder" "$TMP_DIR/auth-email-holder.out" <<SQL &
+begin;
+update auth.users
+set email='recipient-trigger@example.test',
+    email_confirmed_at=clock_timestamp()
+where id='$USER_ID'::uuid;
+commit;
+SQL
+auth_update_pid=$!
+wait_for_activity "deedlight-auth-email-holder" "update auth.users" active
+release_barrier "auth-update-before-confirmation"
+wait_for_activity "deedlight-auth-email-holder" "update auth.users" lock
+
 run_transport "deedlight-auth-email-transport" "$job_id" "$token" "$TMP_DIR/auth-email-transport.out" &
 transport_pid=$!
 wait_for_activity "deedlight-auth-email-transport" "begin_delivery_transport" lock
-release_barrier "auth-email-replacement"
-wait "$holder_pid"
+
+release_barrier "auth-trigger-profile-release"
+wait "$profile_holder_pid"
+wait "$auth_update_pid"
 wait "$transport_pid"
-grep -Fq "recipient-replacement@example.test" "$TMP_DIR/auth-email-transport.out" || {
-  echo "Transport authorization did not bind the replacement email recipient." >&2
+
+grep -Fq "recipient-trigger@example.test" "$TMP_DIR/auth-email-transport.out" || {
+  echo "Transport authorization did not bind the address committed by the real Auth confirmation trigger." >&2
   cat "$TMP_DIR/auth-email-transport.out" >&2
   exit 1
 }
+if grep -Fq "40P01" "$TMP_DIR/auth-email-holder.out" "$TMP_DIR/auth-email-transport.out"; then
+  echo "Auth-trigger lock-order scenario deadlocked." >&2
+  exit 1
+fi
+run_sql -c "drop trigger deedlight_test_auth_confirmation_barrier on auth.users; drop function public.test_hold_auth_confirmation_update()"
 
 # Unconfirmed replacement and blank email both fail closed.
 reset_member_state
@@ -325,30 +415,17 @@ values ('$signup_id'::uuid,'$signup_case@example.test',null,'$signup_meta'::json
 SQL
   signup_pid=$!
   wait_for_activity "deedlight-signup-$signup_case" "insert into auth.users" active
-  if run_named_sql "deedlight-signup-pref-race-$signup_case" "$TMP_DIR/signup-pref-race-$signup_case.out" <<SQL
+  run_named_sql "deedlight-signup-pref-$signup_case" "$TMP_DIR/signup-pref-$signup_case.out" <<SQL &
 select set_config('request.jwt.claim.sub','$signup_id',false);
 set role authenticated;
 select public.set_newsletter_preference($mutation);
 reset role;
 SQL
-  then
-    echo "Newsletter preference mutation unexpectedly succeeded before signup committed." >&2
-    exit 1
-  fi
-  grep -Fq "Member profile is unavailable" "$TMP_DIR/signup-pref-race-$signup_case.out"
-  before_commit="$(run_sql -c "select count(*) from public.newsletter_preferences where user_id='$signup_id'::uuid")"
-  [[ "$before_commit" == "0" ]] || {
-    echo "Uncommitted signup leaked a newsletter preference row: $before_commit" >&2
-    exit 1
-  }
+  preference_pid=$!
+  wait_for_activity "deedlight-signup-pref-$signup_case" "set_newsletter_preference" lock
   release_barrier "signup-preference"
   wait "$signup_pid"
-  run_named_sql "deedlight-signup-pref-retry-$signup_case" "$TMP_DIR/signup-pref-retry-$signup_case.out" <<SQL
-select set_config('request.jwt.claim.sub','$signup_id',false);
-set role authenticated;
-select public.set_newsletter_preference($mutation);
-reset role;
-SQL
+  wait "$preference_pid"
   actual="$(run_sql -c "select weekly_enabled::text || '|' || count(*) over()::text from public.newsletter_preferences where user_id='$signup_id'::uuid")"
   [[ "$actual" == "$expected|1" ]] || {
     echo "Signup/preference race produced $actual, expected $expected|1." >&2

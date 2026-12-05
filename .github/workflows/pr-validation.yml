@@ -120,6 +120,11 @@ jobs:
           test -z "${SUPABASE_PROJECT_REF:-}"
           test -z "${RESEND_API_KEY:-}"
 
+      - name: Mark PostgreSQL service database disposable
+        run: |
+          psql --host 127.0.0.1 --port 5432 --username postgres --dbname postgres \
+            --command "COMMENT ON DATABASE deedlight_test IS 'DEEDLIGHT_DISPOSABLE_TEST_ONLY'"
+
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
@@ -132,6 +137,8 @@ jobs:
             --port 5432 \
             --username postgres \
             --dbname deedlight_test \
+            -v deedlight_disposable_test=true \
+            -v deedlight_expected_database=deedlight_test \
             --file scripts/test-sprint12-2-delivery.sql
 
   delivery_reliability_database_behavior:
@@ -168,6 +175,11 @@ jobs:
           test -z "${SUPABASE_PROJECT_REF:-}"
           test -z "${RESEND_API_KEY:-}"
 
+      - name: Mark PostgreSQL service database disposable
+        run: |
+          psql --host 127.0.0.1 --port 5432 --username postgres --dbname postgres \
+            --command "COMMENT ON DATABASE deedlight_reliability_test IS 'DEEDLIGHT_DISPOSABLE_TEST_ONLY'"
+
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
@@ -180,6 +192,8 @@ jobs:
             --port 5432 \
             --username postgres \
             --dbname deedlight_reliability_test \
+            -v deedlight_disposable_test=true \
+            -v deedlight_expected_database=deedlight_reliability_test \
             --file scripts/test-delivery-reliability-terminals.sql
 
   gentle_delivery_transport_database_behavior:
@@ -216,10 +230,20 @@ jobs:
           test -z "${SUPABASE_PROJECT_REF:-}"
           test -z "${RESEND_API_KEY:-}"
 
+      - name: Mark PostgreSQL service database disposable
+        run: |
+          psql --host 127.0.0.1 --port 5432 --username postgres --dbname postgres \
+            --command "COMMENT ON DATABASE deedlight_transport_test IS 'DEEDLIGHT_DISPOSABLE_TEST_ONLY'"
+
       - name: Install PostgreSQL client
         run: |
           sudo apt-get update
           sudo apt-get install -y postgresql-client
+
+      - name: Reject unsafe disposable database targets before mutation
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/deedlight_transport_test
+        run: bash scripts/test-disposable-database-safety.sh
 
       - name: Run gentle delivery transport database behavior tests
         run: |
@@ -228,11 +252,14 @@ jobs:
             --port 5432 \
             --username postgres \
             --dbname deedlight_transport_test \
+            -v deedlight_disposable_test=true \
+            -v deedlight_expected_database=deedlight_transport_test \
             --file scripts/test-gentle-delivery-transport.sql
 
       - name: Run atomic delivery authorization concurrency tests
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/deedlight_transport_test
+          DEEDLIGHT_TEST_DISPOSABLE: "1"
         run: bash scripts/test-atomic-delivery-transport-concurrency.sh
 
   auth_pgcrypto_database_behavior:

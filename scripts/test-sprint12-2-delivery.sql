@@ -1,4 +1,7 @@
 \set ON_ERROR_STOP on
+\set deedlight_expected_database deedlight_test
+\ir test-disposable-database-preflight.sql
+
 
 create extension if not exists pgcrypto;
 
