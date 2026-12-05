@@ -191,8 +191,16 @@ begin
     )
     on conflict (user_id)
     do update set
-      reason = excluded.reason,
-      source_event_id = excluded.source_event_id,
+      reason = case
+        when excluded.last_suppressed_at >= public.delivery_recipient_suppressions.last_suppressed_at
+          then excluded.reason
+        else public.delivery_recipient_suppressions.reason
+      end,
+      source_event_id = case
+        when excluded.last_suppressed_at >= public.delivery_recipient_suppressions.last_suppressed_at
+          then excluded.source_event_id
+        else public.delivery_recipient_suppressions.source_event_id
+      end,
       first_suppressed_at = least(
         public.delivery_recipient_suppressions.first_suppressed_at,
         excluded.first_suppressed_at
