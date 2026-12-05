@@ -112,6 +112,35 @@ begin
     raise exception 'Out-of-order delivery telemetry unexpectedly changed suppression.';
   end if;
 
+  -- Missing bounce class and unsupported event types are rejected.
+  begin
+    perform public.record_resend_provider_event(
+      'evt-invalid-bounce-001',
+      'email.bounced',
+      're-invalid-bounce',
+      'one@example.test',
+      null,
+      v_occurred_at
+    );
+    raise exception 'Unclassified bounce was accepted.';
+  exception when sqlstate '22023' then
+    null;
+  end;
+
+  begin
+    perform public.record_resend_provider_event(
+      'evt-unsupported-001',
+      'email.opened',
+      're-unsupported',
+      'one@example.test',
+      null,
+      v_occurred_at
+    );
+    raise exception 'Unsupported provider event was accepted by the persistence RPC.';
+  exception when sqlstate '22023' then
+    null;
+  end;
+
   -- Soft/transient bounce is recorded but does not permanently suppress.
   v_result := public.record_resend_provider_event(
     'evt-soft-bounce-001',
