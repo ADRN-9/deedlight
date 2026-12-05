@@ -36,7 +36,7 @@ expect(migration.includes("alter table public.delivery_provider_events enable ro
 expect(migration.includes("alter table public.delivery_recipient_suppressions enable row level security"), "suppression records must have RLS enabled");
 expect(migration.includes("from public, anon, authenticated, service_role"), "provider event tables must not be directly accessible to browser/service roles");
 expect(migration.includes("to service_role"), "verified event persistence must be service-role only");
-expect((migration.match(/pg_advisory_xact_lock\(hashtextextended\(v_user_id::text, 0\)\)/g) ?? []).length === 2, "event ingestion and final send authorization must share one recipient lock");
+expect((migration.match(/pg_advisory_xact_lock\(hashtextextended\(v_user_id::text, 0\)\)/g) ?? []).length >= 3, "event ingestion, delayed binding and final send authorization must share recipient locks");
 expect(migration.includes("and not v_recipient_suppressed") && migration.includes("and not v_soft_bounce_cooldown"), "permanent suppression and active soft-bounce cooldown must be checked at final authorization");
 expect(databaseTests.includes("'hard'") && databaseTests.includes("'soft'"), "database tests must distinguish hard and soft bounces");
 expect(databaseTests.includes("'email.complained'"), "database tests must cover provider complaints");
