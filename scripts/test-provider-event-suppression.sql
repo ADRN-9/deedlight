@@ -167,6 +167,17 @@ begin
     raise exception 'Provider complaint did not create a recipient suppression.';
   end if;
 
+  -- An older hard-bounce event arriving late must not overwrite the newer
+  -- complaint's audit reason or weaken the existing suppression.
+  perform public.record_resend_provider_event(
+    'evt-old-hard-after-complaint-001',
+    'email.bounced',
+    're-old-hard-after-complaint',
+    'provider-complaint@example.test',
+    'hard',
+    v_occurred_at - interval '1 minute'
+  );
+
   v_result := public.record_resend_provider_event(
     'evt-provider-suppressed-001',
     'email.suppressed',
