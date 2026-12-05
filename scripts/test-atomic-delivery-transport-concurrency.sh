@@ -325,17 +325,30 @@ values ('$signup_id'::uuid,'$signup_case@example.test',null,'$signup_meta'::json
 SQL
   signup_pid=$!
   wait_for_activity "deedlight-signup-$signup_case" "insert into auth.users" active
-  run_named_sql "deedlight-signup-pref-$signup_case" "$TMP_DIR/signup-pref-$signup_case.out" <<SQL &
+  if run_named_sql "deedlight-signup-pref-race-$signup_case" "$TMP_DIR/signup-pref-race-$signup_case.out" <<SQL
 select set_config('request.jwt.claim.sub','$signup_id',false);
 set role authenticated;
 select public.set_newsletter_preference($mutation);
 reset role;
 SQL
-  preference_pid=$!
-  wait_for_activity "deedlight-signup-pref-$signup_case" "set_newsletter_preference" lock
+  then
+    echo "Newsletter preference mutation unexpectedly succeeded before signup committed." >&2
+    exit 1
+  fi
+  grep -Fq "Member profile is unavailable" "$TMP_DIR/signup-pref-race-$signup_case.out"
+  before_commit="$(run_sql -c "select count(*) from public.newsletter_preferences where user_id='$signup_id'::uuid")"
+  [[ "$before_commit" == "0" ]] || {
+    echo "Uncommitted signup leaked a newsletter preference row: $before_commit" >&2
+    exit 1
+  }
   release_barrier "signup-preference"
   wait "$signup_pid"
-  wait "$preference_pid"
+  run_named_sql "deedlight-signup-pref-retry-$signup_case" "$TMP_DIR/signup-pref-retry-$signup_case.out" <<SQL
+select set_config('request.jwt.claim.sub','$signup_id',false);
+set role authenticated;
+select public.set_newsletter_preference($mutation);
+reset role;
+SQL
   actual="$(run_sql -c "select weekly_enabled::text || '|' || count(*) over()::text from public.newsletter_preferences where user_id='$signup_id'::uuid")"
   [[ "$actual" == "$expected|1" ]] || {
     echo "Signup/preference race produced $actual, expected $expected|1." >&2
