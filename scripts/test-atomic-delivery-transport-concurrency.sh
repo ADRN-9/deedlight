@@ -71,7 +71,7 @@ release_barrier() {
 wait_for_activity() {
   local app_name="$1" fragment="$2" mode="$3" count
   for _ in $(seq 1 1000); do
-    count="$(run_sql -c "select count(*) from pg_stat_activity where application_name='$app_name' and query like '%$fragment%' and (('$mode'='active' and state='active') or ('$mode'='lock' and wait_event_type='Lock'))")"
+    count="$(run_sql -c "select count(*) from pg_stat_activity where application_name='$app_name' and query like '%$fragment%' and (('$mode'='active' and state='active') or ('$mode'='lock' and wait_event_type='Lock') or ('$mode'='sleep' and state='active' and wait_event='PgSleep'))")"
     if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then return 0; fi
     sleep 0.05
   done
@@ -669,7 +669,7 @@ on public.delivery_ledger for each row execute function public.test_hold_provide
 SQL
 run_transport "deedlight-provider-transport-first" "$transport_first_job" "$transport_first_token" "$TMP_DIR/provider-transport-first.out" &
 transport_pid=$!
-wait_for_activity "deedlight-provider-transport-first" "test_wait_for_barrier" active
+wait_for_activity "deedlight-provider-transport-first" "begin_delivery_transport" sleep
 run_named_sql "deedlight-provider-event-after-transport" "$TMP_DIR/provider-event-after-transport.out" <<SQL &
 set role service_role;
 select public.record_resend_provider_event(
