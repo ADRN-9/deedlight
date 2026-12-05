@@ -2,6 +2,15 @@
 
 do $provider_event_privileges$
 begin
+  if not exists (
+    select 1 from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public'
+      and c.relname = 'delivery_recipient_soft_bounce_cooldowns'
+      and c.relrowsecurity
+  ) then
+    raise exception 'Soft-bounce cooldown state must have row-level security enabled.';
+  end if;
   if has_function_privilege(
        'anon',
        'public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)',
