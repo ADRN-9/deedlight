@@ -190,3 +190,15 @@ test("provider event payload timestamps and identifiers are validated", () => {
 test("provider event body size is bounded", () => {
   assert.throws(() => parseResendProviderEvent("evt_big", " ".repeat(64 * 1024 + 1)));
 });
+
+test("Resend webhook verifies original raw bytes without decode/re-encode normalization", async () => {
+  const body = payload("email.delivered");
+  const headers = await signedHeaders(body);
+  const rawBytes = Uint8Array.from(Buffer.from(body, "utf8"));
+  assert.equal(await verifyResendWebhookSignature({
+    payload: rawBytes,
+    webhookSecret: secret,
+    ...headers,
+    nowSeconds,
+  }), true);
+});
