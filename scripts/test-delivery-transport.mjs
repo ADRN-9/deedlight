@@ -513,7 +513,7 @@ test("retry exhaustion is reported as failed when SQL returns false", async () =
 test("Supabase retry preserves the SQL false terminal-exhaustion result", async () => {
   const runtime = new SupabaseDeliveryRuntime({
     async rpc() { return { data: false, error: null }; },
-  } as never);
+  });
   assert.equal(await runtime.retry(job, new Date("2026-09-23T20:05:00.000Z"), "provider_timeout"), false);
 });
 
@@ -587,11 +587,11 @@ test("a mid-batch kill switch disablement releases remaining claims and stops se
 test("Supabase runtime reads the durable global kill switch and fails closed on errors", async () => {
   const disabled = new SupabaseDeliveryRuntime({
     async rpc() { return { data: false, error: null }; },
-  } as never);
+  });
   assert.equal(await disabled.isDeliveryEnabled(), false);
 
   const unavailable = new SupabaseDeliveryRuntime({
     async rpc() { return { data: true, error: { message: "database unavailable" } }; },
-  } as never);
+  });
   await assert.rejects(unavailable.isDeliveryEnabled(), /read delivery kill switch/);
 });
