@@ -15,7 +15,9 @@ begin
      or has_table_privilege('anon', 'public.delivery_provider_events', 'SELECT')
      or has_table_privilege('authenticated', 'public.delivery_provider_events', 'SELECT')
      or has_table_privilege('anon', 'public.delivery_recipient_suppressions', 'SELECT')
-     or has_table_privilege('authenticated', 'public.delivery_recipient_suppressions', 'SELECT') then
+     or has_table_privilege('authenticated', 'public.delivery_recipient_suppressions', 'SELECT')
+     or has_table_privilege('anon', 'public.delivery_recipient_soft_bounce_cooldowns', 'SELECT')
+     or has_table_privilege('authenticated', 'public.delivery_recipient_soft_bounce_cooldowns', 'SELECT') then
     raise exception 'Browser roles must not access provider event or suppression data.';
   end if;
 
