@@ -10,7 +10,7 @@ The PostgreSQL reliability and transport suites cover bounded five-attempt exhau
 
 ## Provider event ingress added in this increment
 
-- `POST /api/webhooks/resend` reads a bounded raw request body and verifies the Svix HMAC signature before parsing JSON.
+- `POST /api/webhooks/resend` reads a bounded raw request body and verifies the Svix HMAC signature before parsing JSON. Runtime configuration requires server-only `RESEND_WEBHOOK_SECRET`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY`; none is committed or exposed as `NEXT_PUBLIC_*`.
 - The signature check requires `svix-id`, `svix-timestamp`, and `svix-signature`, enforces a five-minute timestamp tolerance, and accepts only a valid v1 signature.
 - Supported event types are `email.bounced`, `email.complained`, `email.delivered`, `email.delivery_delayed`, and `email.suppressed`. Unknown event types are acknowledged without mutation.
 - Resend `Permanent` bounces map to hard bounce; `Transient` bounces map to soft bounce. Hard bounces, complaints, and provider suppression create a durable recipient-level stop. Soft bounce, delivered, and delayed events are recorded without permanent suppression.
@@ -32,7 +32,7 @@ All provider interactions in CI are mocked. The webhook test does not contact Re
 
 The code and disposable tests are an initial executable provider-event boundary, not Production acceptance. Still required:
 
-1. A separate concurrency test with two real PostgreSQL sessions racing a signed provider-event suppression against `begin_delivery_transport`, proving both possible lock orders.
+1. The new two-session disposable PostgreSQL race test must pass both provider-event/transport lock orders on hosted CI.
 2. Explicit out-of-order event tests, including a delayed/delivered event arriving after a hard bounce or complaint; later non-suppression events must never clear suppression.
 3. Operational suppression review and a controlled member-support/remediation process. No automated suppression-clear RPC is provided.
 4. Review the account-level policy: suppression is currently keyed to the DeedLight member ID, so a hard bounce/complaint suppresses all DeedLight outbound email for that member, including after an email-address change. This is deliberately conservative and needs product/security owner confirmation.
