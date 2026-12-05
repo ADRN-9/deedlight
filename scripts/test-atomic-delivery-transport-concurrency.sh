@@ -511,7 +511,7 @@ SQL
 
 # Failed authorization and a trigger-raised transaction error leave the ledger unchanged.
 reset_member_state
-IFS='|' read -r rollback_job rollback_token < <(create_claimed_job "2027-01-04")
+IFS='|' read -r rollback_job rollback_token < <(create_claimed_job "2027-01-25")
 if run_named_sql "deedlight-wrong-token" "$TMP_DIR/wrong-token.out" <<SQL
 set role service_role;
 select public.begin_delivery_transport('$rollback_job'::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid);
