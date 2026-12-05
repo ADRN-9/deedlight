@@ -24,9 +24,27 @@ export async function POST(request: Request): Promise<Response> {
 
   let payload: string;
   try {
-    const bytes = await request.arrayBuffer();
-    if (bytes.byteLength > RESEND_WEBHOOK_MAX_BODY_BYTES) {
-      return Response.json({ error: "Payload too large." }, { status: 413 });
+    if (!request.body) {
+      return Response.json({ error: "Request body is required." }, { status: 400 });
+    }
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > RESEND_WEBHOOK_MAX_BODY_BYTES) {
+        await reader.cancel();
+        return Response.json({ error: "Payload too large." }, { status: 413 });
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
     }
     payload = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
