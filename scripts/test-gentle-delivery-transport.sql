@@ -374,6 +374,7 @@ create or replace function public.test_wait_for_barrier(p_name text)
 returns void
 language plpgsql
 volatile
+security definer
 set search_path = public, pg_temp
 as $barrier$
 declare
