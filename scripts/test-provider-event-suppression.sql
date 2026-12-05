@@ -319,7 +319,7 @@ begin
   where id = v_job_id;
 
   select c.claim_token into v_token
-  from public.claim_delivery_jobs(clock_timestamp() + interval '2 minutes', 100) c
+  from public.claim_delivery_jobs(clock_timestamp() + interval '2 minutes', 1) c
   where c.job_id = v_job_id;
 
   v_transport_result := public.begin_delivery_transport(v_job_id, v_token);
