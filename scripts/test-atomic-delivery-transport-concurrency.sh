@@ -222,7 +222,7 @@ on public.delivery_ledger for each row execute function public.test_hold_transpo
 SQL
 run_transport "deedlight-transport-first" "$job_id" "$token" "$TMP_DIR/transport-first.out" &
 transport_pid=$!
-wait_for_activity "deedlight-transport-first" "test_wait_for_barrier" active
+wait_for_activity "deedlight-transport-first" "begin_delivery_transport" active
 run_named_sql "deedlight-newsletter-after-transport" "$TMP_DIR/newsletter-after-transport.out" <<SQL &
 begin;
 select set_config('request.jwt.claim.sub','$USER_ID',true);
@@ -324,7 +324,7 @@ insert into auth.users(id,email,email_confirmed_at,raw_user_meta_data)
 values ('$signup_id'::uuid,'$signup_case@example.test',null,'$signup_meta'::jsonb);
 SQL
   signup_pid=$!
-  wait_for_activity "deedlight-signup-$signup_case" "test_wait_for_barrier" active
+  wait_for_activity "deedlight-signup-$signup_case" "insert into auth.users" active
   run_named_sql "deedlight-signup-pref-$signup_case" "$TMP_DIR/signup-pref-$signup_case.out" <<SQL &
 select set_config('request.jwt.claim.sub','$signup_id',false);
 set role authenticated;
@@ -380,7 +380,7 @@ select public.set_member_suspension('$USER_ID'::uuid,true,'Concurrency suspensio
 reset role;
 SQL
 suspend_pid=$!
-wait_for_activity "deedlight-admin-suspend" "test_wait_for_barrier" active
+wait_for_activity "deedlight-admin-suspend" "set_member_suspension" active
 run_named_sql "deedlight-admin-restore" "$TMP_DIR/admin-restore.out" <<SQL &
 select set_config('request.jwt.claim.sub','$ADMIN_ID',false);
 set role authenticated;
