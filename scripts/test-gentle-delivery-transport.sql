@@ -290,13 +290,13 @@ begin
     v_claim_expires_at - v_database_now;
 
   if v_database_now is distinct from v_now
-     or v_claimed_at is distinct from v_now then
-    raise exception 'Fixture and authorization database clocks differ: fixture=%, database_now=%, claimed_at=%.',
-      v_now, v_database_now, v_claimed_at;
+     or v_claimed_at < v_database_now
+     or v_claimed_at > v_wall_clock then
+    raise exception 'Claim lease timestamp was not sampled after row lock: fixture=%, database_now=%, wall_clock=%, claimed_at=%.',
+      v_now, v_database_now, v_wall_clock, v_claimed_at;
   end if;
 
-  if v_claim_expires_at is distinct from v_now + interval '5 minutes'
-     or v_claim_expires_at <= v_database_now
+  if v_claim_expires_at is distinct from v_claimed_at + interval '5 minutes'
      or v_claim_expires_at <= v_wall_clock then
     raise exception 'New claim lease is not live for five minutes: database_now=%, wall_clock=%, expires_at=%.',
       v_database_now, v_wall_clock, v_claim_expires_at;
