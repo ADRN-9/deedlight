@@ -8,6 +8,7 @@ const migration = read("supabase/migrations/202612050024_resend_provider_event_s
 const webhookTests = read("scripts/test-provider-webhook.mjs");
 const databaseTests = read("scripts/test-provider-event-suppression.sql");
 const workflow = read(".github/workflows/pr-validation.yml");
+const concurrency = read("scripts/test-atomic-delivery-transport-concurrency.sh");
 
 const expect = (condition, message) => assert.ok(condition, message);
 
@@ -34,7 +35,9 @@ expect(databaseTests.includes("'email.complained'"), "database tests must cover 
 expect(databaseTests.includes("'duplicate'"), "database tests must cover provider event replay");
 expect(databaseTests.includes("provider_recipient_suppressed"), "database tests must prove suppression blocks a claimed send");
 expect(databaseTests.includes("Force provider-event rollback"), "database tests must prove event/suppression rollback");
+expect(concurrency.includes("provider-event-first") && concurrency.includes("provider-transport-first"), "two-session tests must prove both provider-event/transport lock orders");
 expect(webhookTests.includes("stale timestamps") && webhookTests.includes("hard bounce") && webhookTests.includes("soft bounce") && webhookTests.includes("complaint"), "mocked webhook tests must cover signature replay and provider event classification");
+expect(workflow.includes("node scripts/verify-provider-webhook.mjs"), "hosted CI must run provider webhook security assertions");
 expect(workflow.includes("node --test scripts/test-provider-webhook.mjs"), "hosted CI must run mocked webhook tests");
 expect(workflow.includes("test-gentle-delivery-transport.sql"), "hosted CI must run disposable PostgreSQL provider event tests");
 
