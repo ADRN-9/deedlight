@@ -5,16 +5,84 @@ begin;
 
 create table public.delivery_runtime_control (
   singleton_id boolean primary key default true check (singleton_id),
-  enabled boolean not null default true,
+  enabled boolean not null default false,
   updated_at timestamptz not null default clock_timestamp()
 );
 
 insert into public.delivery_runtime_control (singleton_id, enabled)
-values (true, true);
+values (true, false);
 
 alter table public.delivery_runtime_control enable row level security;
 revoke all privileges on table public.delivery_runtime_control
 from public, anon, authenticated, service_role;
+
+create table public.delivery_runtime_control_events (
+  id uuid primary key default gen_random_uuid(),
+  actor_user_id uuid not null references auth.users(id) on delete restrict,
+  enabled boolean not null,
+  reason text not null check (char_length(reason) between 8 and 500),
+  created_at timestamptz not null default clock_timestamp()
+);
+
+alter table public.delivery_runtime_control_events enable row level security;
+revoke all privileges on table public.delivery_runtime_control_events
+from public, anon, authenticated, service_role;
+
+create function public.set_delivery_enabled(
+  p_enabled boolean,
+  p_reason text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $
+declare
+  v_actor uuid := auth.uid();
+  v_reason text := btrim(coalesce(p_reason, ''));
+begin
+  if v_actor is null or not public.is_admin() then
+    raise exception 'Database-backed admin access is required.'
+      using errcode = '42501';
+  end if;
+
+  if p_enabled is null
+     or char_length(v_reason) < 8
+     or char_length(v_reason) > 500 then
+    raise exception 'A switch state and bounded operational reason are required.'
+      using errcode = '22023';
+  end if;
+
+  perform 1
+  from public.delivery_runtime_control
+  where singleton_id = true
+  for update;
+
+  if not found then
+    raise exception 'Delivery runtime control is unavailable.'
+      using errcode = '55000';
+  end if;
+
+  update public.delivery_runtime_control
+  set enabled = p_enabled,
+      updated_at = clock_timestamp()
+  where singleton_id = true;
+
+  insert into public.delivery_runtime_control_events (
+    actor_user_id, enabled, reason
+  )
+  values (v_actor, p_enabled, v_reason);
+
+  return p_enabled;
+end;
+$;
+
+revoke all privileges
+on function public.set_delivery_enabled(boolean, text)
+from public, anon, service_role;
+grant execute
+on function public.set_delivery_enabled(boolean, text)
+to authenticated;
 
 create function public.delivery_is_enabled()
 returns boolean
@@ -46,7 +114,7 @@ set search_path = public, auth, pg_temp
 as $$
 declare
   v_job public.delivery_ledger%rowtype;
-  v_now timestamptz := clock_timestamp();
+  v_now timestamptz;
 begin
   if p_job_id is null or p_claim_token is null or p_clear_transport_started_at is null then
     raise exception 'A job ID, claim token, and marker policy are required.' using errcode = '22023';
@@ -56,6 +124,8 @@ begin
   from public.delivery_ledger
   where id = p_job_id
   for update;
+
+  v_now := clock_timestamp();
 
   if not found
      or v_job.state <> 'claimed'
