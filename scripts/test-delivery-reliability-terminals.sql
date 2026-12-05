@@ -1,4 +1,6 @@
 \set ON_ERROR_STOP on
+\ir test-disposable-database-preflight.sql
+
 
 -- Run the full lease/reclaim/retry suite first.
 \ir test-delivery-reliability.sql

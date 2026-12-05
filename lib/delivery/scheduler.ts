@@ -76,7 +76,6 @@ export async function runScheduledDelivery(
       const result = await processClaimedDelivery({
         job,
         gateway: runtime,
-        recipientResolver: runtime,
         transport,
       });
       summary[result] += 1;

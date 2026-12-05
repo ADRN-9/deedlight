@@ -1,4 +1,6 @@
 \set ON_ERROR_STOP on
+\ir test-disposable-database-preflight.sql
+
 
 create extension if not exists pgcrypto;
 

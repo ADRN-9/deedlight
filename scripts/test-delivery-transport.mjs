@@ -4,6 +4,7 @@ import test from "node:test";
 import { parseDeliveryRuntimeConfig } from "../lib/delivery/config.ts";
 import { createResendTransport } from "../lib/delivery/resend-transport.ts";
 import { processClaimedDelivery } from "../lib/delivery/run-delivery.ts";
+import { SupabaseDeliveryRuntime } from "../lib/delivery/supabase-runtime.ts";
 import {
   DAILY_DELIVERY_CRON,
   runScheduledDelivery,
@@ -55,7 +56,11 @@ function fakeGateway(options = {}) {
       },
       async beginTransport() {
         events.push("begin");
-        return options.firstTransportAt ?? new Date(fixedNow);
+        return options.transportStart ?? {
+          outcome: "started",
+          startedAt: options.firstTransportAt ?? new Date(fixedNow),
+          recipientEmail: "a@b.com",
+        };
       },
       async markSent(_job, id) {
         events.push(`sent:${id}`);
@@ -117,6 +122,31 @@ test("Resend transport uses stable idempotency and generic daily content", async
   assert.doesNotMatch(payload.text, new RegExp(job.userId));
 });
 
+test("concurrent Resend idempotency requests reuse the same key and payload", async () => {
+  const calls = [];
+  let firstCompleted = false;
+  const transport = createResendTransport(
+    { apiKey: "re_test", fromEmail: "Deedlight <hello@example.com>", siteOrigin: "https://deedlight.example" },
+    async (_url, init) => {
+      calls.push({ key: init.headers["Idempotency-Key"], body: init.body });
+      if (!firstCompleted) {
+        firstCompleted = true;
+        return new Response(JSON.stringify({ id: "provider-concurrent" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ name: "concurrent_idempotent_requests" }), { status: 409 });
+    },
+  );
+  const results = await Promise.all([
+    transport.send(job, { email: "bound@example.com" }),
+    transport.send(job, { email: "bound@example.com" }),
+  ]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].key, calls[1].key);
+  assert.equal(calls[0].body, calls[1].body);
+  assert(results.some((result) => result.status === "sent"));
+  assert(results.some((result) => result.status === "temporary_failure" && result.errorCode === "provider_idempotency_in_progress"));
+});
+
 test("weekly transport uses the weekly preference route and a distinct idempotency key", async () => {
   let captured;
   const transport = createResendTransport(
@@ -145,36 +175,31 @@ test("Resend transport classifies retryable, permanent and ambiguous responses",
   assert.deepEqual(await malformed.send(job, { email: "a@b.com" }), { status: "temporary_failure", errorCode: "provider_ambiguous_response" });
 });
 
-test("revocation before recipient lookup prevents transport", async () => {
+test("failed pre-authorization prevents provider invocation", async () => {
   const { gateway, events } = fakeGateway({ authorizations: [false] });
-  let resolved = false;
   let sent = false;
-  const result = await processClaimedDelivery({
-    job,
-    gateway,
-    recipientResolver: { async resolve() { resolved = true; return { email: "a@b.com" }; } },
-    transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } },
-    clock: fixedClock,
-  });
+  const result = await processClaimedDelivery({ job, gateway, transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } }, clock: fixedClock });
   assert.equal(result, "cancelled");
-  assert.equal(resolved, false);
   assert.equal(sent, false);
   assert.deepEqual(events, ["authorize"]);
 });
 
-test("revocation after recipient lookup is checked again immediately before transport", async () => {
-  const { gateway, events } = fakeGateway({ authorizations: [true, false] });
+test("atomic cancellation after pre-authorization prevents provider invocation", async () => {
+  const { gateway, events } = fakeGateway({ transportStart: { outcome: "cancelled" } });
   let sent = false;
-  const result = await processClaimedDelivery({
-    job,
-    gateway,
-    recipientResolver: { async resolve() { return { email: "a@b.com" }; } },
-    transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } },
-    clock: fixedClock,
-  });
+  const result = await processClaimedDelivery({ job, gateway, transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } }, clock: fixedClock });
   assert.equal(result, "cancelled");
   assert.equal(sent, false);
-  assert.deepEqual(events, ["authorize", "authorize"]);
+  assert.deepEqual(events, ["authorize", "begin"]);
+});
+
+test("failed atomic authorization never invokes provider", async () => {
+  const { gateway, events } = fakeGateway({ transportStart: { outcome: "failed", errorCode: "database_deadlock" } });
+  let sent = false;
+  const result = await processClaimedDelivery({ job, gateway, transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } }, clock: fixedClock });
+  assert.equal(result, "failed");
+  assert.equal(sent, false);
+  assert.deepEqual(events, ["authorize", "begin"]);
 });
 
 test("temporary provider failure requeues while permanent failure terminates", async () => {
@@ -183,7 +208,6 @@ test("temporary provider failure requeues while permanent failure terminates", a
     const result = await processClaimedDelivery({
       job,
       gateway,
-      recipientResolver: { async resolve() { return { email: "a@b.com" }; } },
       transport: { async send() { return { status: "temporary_failure", errorCode: "provider_http_503" }; } },
       clock: fixedClock,
     });
@@ -195,7 +219,6 @@ test("temporary provider failure requeues while permanent failure terminates", a
     const result = await processClaimedDelivery({
       job,
       gateway,
-      recipientResolver: { async resolve() { return { email: "a@b.com" }; } },
       transport: { async send() { return { status: "permanent_failure", errorCode: "provider_http_400" }; } },
       clock: fixedClock,
     });
@@ -211,7 +234,6 @@ test("small database/worker clock skew does not fail a new transport attempt", a
   const result = await processClaimedDelivery({
     job,
     gateway,
-    recipientResolver: { async resolve() { return { email: "a@b.com" }; } },
     transport: { async send() { return { status: "sent", providerResultId: "clock-safe" }; } },
     clock: fixedClock,
   });
@@ -225,11 +247,53 @@ test("ambiguous delivery older than the provider safety window never sends again
   const result = await processClaimedDelivery({
     job,
     gateway,
-    recipientResolver: { async resolve() { return { email: "a@b.com" }; } },
     transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } },
     clock: fixedClock,
   });
   assert.equal(result, "failed");
   assert.equal(sent, false);
   assert(events.includes("failed:provider_idempotency_window_expired"));
+});
+
+
+test("Supabase runtime retries one confirmed 40P01 and returns the bound recipient", async () => {
+  let calls = 0;
+  const client = {
+    async rpc(name, args) {
+      assert.equal(name, "begin_delivery_transport");
+      assert.equal(args.p_job_id, job.jobId);
+      calls += 1;
+      if (calls === 1) return { data: null, error: { code: "40P01" } };
+      return {
+        data: {
+          outcome: "started",
+          transport_started_at: "2026-09-23T20:00:00.000Z",
+          recipient_email: "bound-current@example.test",
+        },
+        error: null,
+      };
+    },
+  };
+  const runtime = new SupabaseDeliveryRuntime(client);
+  assert.deepEqual(await runtime.beginTransport(job), {
+    outcome: "started",
+    startedAt: new Date("2026-09-23T20:00:00.000Z"),
+    recipientEmail: "bound-current@example.test",
+  });
+  assert.equal(calls, 2);
+});
+
+test("Supabase runtime bounds repeated 40P01 and fails closed without a provider recipient", async () => {
+  let calls = 0;
+  const runtime = new SupabaseDeliveryRuntime({
+    async rpc() {
+      calls += 1;
+      return { data: null, error: { code: "40P01" } };
+    },
+  });
+  assert.deepEqual(await runtime.beginTransport(job), {
+    outcome: "failed",
+    errorCode: "database_deadlock",
+  });
+  assert.equal(calls, 2);
 });

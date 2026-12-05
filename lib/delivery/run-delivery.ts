@@ -1,7 +1,6 @@
 import type {
   ClaimedDeliveryJob,
   DeliveryGateway,
-  DeliveryRecipientResolver,
   DeliveryTransport,
 } from "./types.ts";
 
@@ -17,14 +16,12 @@ export type DeliveryProcessingResult =
 export async function processClaimedDelivery(input: {
   job: ClaimedDeliveryJob;
   gateway: DeliveryGateway;
-  recipientResolver: DeliveryRecipientResolver;
   transport: DeliveryTransport;
   clock?: () => Date;
 }): Promise<DeliveryProcessingResult> {
   const {
     job,
     gateway,
-    recipientResolver,
     transport,
     clock = () => new Date(),
   } = input;
@@ -33,19 +30,14 @@ export async function processClaimedDelivery(input: {
     return "cancelled";
   }
 
-  const recipient = await recipientResolver.resolve(job.userId);
-  if (!recipient?.email) {
-    await gateway.markFailed(job, "recipient_email_unavailable");
-    return "failed";
-  }
+  // The database atomically binds consent, suspension, lease and confirmed
+  // recipient identity. No separately resolved email is trusted for delivery.
+  const transportStart = await gateway.beginTransport(job);
+  if (transportStart.outcome === "cancelled") return "cancelled";
+  if (transportStart.outcome === "failed") return "failed";
 
-  // Consent/suspension can change while recipient lookup occurs. Re-authorize
-  // immediately before beginning the external side effect.
-  if (!(await gateway.authorize(job))) {
-    return "cancelled";
-  }
-
-  const firstTransportAt = await gateway.beginTransport(job);
+  const recipient = { email: transportStart.recipientEmail };
+  const firstTransportAt = transportStart.startedAt;
   const decisionNow = clock();
   const elapsed = Math.max(
     0,

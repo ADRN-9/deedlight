@@ -1,4 +1,6 @@
 \set ON_ERROR_STOP on
+\ir test-disposable-database-preflight.sql
+
 
 -- Re-prove the complete Sprint 12.2 behavior first, then harden that state.
 \ir test-sprint12-2-delivery.sql

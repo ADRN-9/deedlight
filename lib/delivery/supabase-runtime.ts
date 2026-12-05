@@ -2,10 +2,8 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 import type { EnabledDeliveryRuntimeConfig } from "./config.ts";
 import type {
-  AuthorizedRecipient,
   ClaimedDeliveryJob,
   DeliveryGateway,
-  DeliveryRecipientResolver,
 } from "./types.ts";
 
 function fail(operation: string): never {
@@ -41,7 +39,7 @@ function parseClaimedJob(row: Record<string, unknown>): ClaimedDeliveryJob {
   };
 }
 
-export class SupabaseDeliveryRuntime implements DeliveryGateway, DeliveryRecipientResolver {
+export class SupabaseDeliveryRuntime implements DeliveryGateway {
   private readonly client: SupabaseClient;
 
   constructor(client: SupabaseClient) {
@@ -84,16 +82,32 @@ export class SupabaseDeliveryRuntime implements DeliveryGateway, DeliveryRecipie
     return data;
   }
 
-  async beginTransport(job: ClaimedDeliveryJob): Promise<Date> {
-    const { data, error } = await this.client.rpc("begin_delivery_transport", {
-      p_job_id: job.jobId,
-      p_claim_token: job.claimToken,
-    });
-    if (error || typeof data !== "string") fail("begin transport");
-
-    const startedAt = new Date(data);
-    if (Number.isNaN(startedAt.getTime())) fail("parse transport timestamp");
-    return startedAt;
+  async beginTransport(job: ClaimedDeliveryJob) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const { data, error } = await this.client.rpc("begin_delivery_transport", {
+        p_job_id: job.jobId,
+        p_claim_token: job.claimToken,
+      });
+      if (error) {
+        if (error.code === "40P01" && attempt === 0) continue;
+        return { outcome: "failed" as const, errorCode: error.code === "40P01" ? "database_deadlock" : "transport_start_database_error" };
+      }
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        return { outcome: "failed" as const, errorCode: "transport_start_invalid_response" };
+      }
+      const result = data as Record<string, unknown>;
+      if (result.outcome === "cancelled") return { outcome: "cancelled" as const };
+      if (result.outcome !== "started" || typeof result.transport_started_at !== "string" ||
+          typeof result.recipient_email !== "string" || !result.recipient_email.trim()) {
+        return { outcome: "failed" as const, errorCode: "transport_start_invalid_response" };
+      }
+      const startedAt = new Date(result.transport_started_at);
+      if (Number.isNaN(startedAt.getTime())) {
+        return { outcome: "failed" as const, errorCode: "transport_start_invalid_timestamp" };
+      }
+      return { outcome: "started" as const, startedAt, recipientEmail: result.recipient_email };
+    }
+    return { outcome: "failed" as const, errorCode: "database_deadlock" };
   }
 
   async markSent(job: ClaimedDeliveryJob, providerResultId: string): Promise<void> {
@@ -124,17 +138,6 @@ export class SupabaseDeliveryRuntime implements DeliveryGateway, DeliveryRecipie
     if (error || data !== true) fail("retry job");
   }
 
-  async resolve(userId: string): Promise<AuthorizedRecipient | null> {
-    const { data, error } = await this.client.auth.admin.getUserById(userId);
-    if (error) fail("resolve recipient");
-
-    const email = data.user?.email?.trim();
-    if (!email || !data.user?.email_confirmed_at) {
-      return null;
-    }
-
-    return { email };
-  }
 }
 
 export function createSupabaseDeliveryRuntime(config: EnabledDeliveryRuntimeConfig) {
