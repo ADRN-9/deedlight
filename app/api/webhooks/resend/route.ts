@@ -12,8 +12,9 @@ export async function POST(request: Request): Promise<Response> {
   const webhookSecret = process.env.RESEND_WEBHOOK_SECRET;
   const supabaseUrl = process.env.SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const senderEmail = process.env.DELIVERY_FROM_EMAIL;
 
-  if (!webhookSecret || !supabaseUrl || !serviceRoleKey) {
+  if (!webhookSecret || !supabaseUrl || !serviceRoleKey || !senderEmail) {
     return Response.json({ error: "Webhook service is not configured." }, { status: 503 });
   }
 
@@ -69,7 +70,7 @@ export async function POST(request: Request): Promise<Response> {
 
   let event;
   try {
-    event = parseResendProviderEvent(eventId, payload);
+    event = parseResendProviderEvent(eventId, payload, senderEmail);
   } catch {
     return Response.json({ error: "Invalid provider event." }, { status: 400 });
   }
