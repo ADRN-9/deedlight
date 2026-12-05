@@ -34,7 +34,7 @@ begin
   where singleton_id = true;
 
   insert into public.weekly_goodness_features (week_start)
-  values ('2027-01-04'), ('2027-01-11')
+  values ('2027-01-04'), ('2027-01-11'), ('2027-01-18')
   on conflict (week_start) do nothing;
 
   update public.newsletter_preferences
@@ -85,8 +85,8 @@ begin
   where c.job_id = v_job_id;
 
   v_result := public.begin_delivery_transport(v_job_id,v_token);
-  if v_result->>'outcome' <> 'started'
-     or v_result->>'transport_started_previously' <> 'false' then
+  if v_result->>'outcome' is distinct from 'started'
+     or v_result->>'transport_started_previously' is distinct from 'false' then
     raise exception 'First transport start did not identify a new marker: %.', v_result;
   end if;
 
@@ -123,7 +123,8 @@ begin
   v_result := public.begin_delivery_transport(v_job_id,v_token);
   v_started_at := (v_result->>'transport_started_at')::timestamptz;
 
-  if v_result->>'transport_started_previously' <> 'true'
+  if v_result->>'outcome' is distinct from 'started'
+     or v_result->>'transport_started_previously' is distinct from 'true'
      or (v_result->>'transport_started_at')::timestamptz is distinct from v_started_at then
     raise exception 'Prior provider attempt marker was not preserved across reclaim.';
   end if;
