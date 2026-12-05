@@ -114,6 +114,7 @@ export async function verifyResendWebhookSignature(input: {
 export function parseResendProviderEvent(
   eventId: string,
   payload: string,
+  expectedSender: string,
 ): ResendProviderEvent | null {
   if (payload.length > MAX_BODY_BYTES) throw new Error("Webhook payload is too large.");
 
@@ -138,6 +139,13 @@ export function parseResendProviderEvent(
 
   const data = parsed.data;
   if (!isRecord(data)) throw new Error("Webhook event data is invalid.");
+  const expectedSenderAddress = senderAddress(expectedSender);
+  const actualSenderAddress = senderAddress(data.from);
+  if (!expectedSenderAddress || !actualSenderAddress) {
+    throw new Error("Webhook sender identity is invalid.");
+  }
+  if (actualSenderAddress !== expectedSenderAddress) return null;
+
   const recipients = data.to;
   if (!Array.isArray(recipients) || recipients.length !== 1 || !isEmail(recipients[0])) {
     throw new Error("Webhook must identify exactly one valid recipient.");
