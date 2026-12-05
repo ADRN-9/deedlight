@@ -209,7 +209,7 @@ begin
     're-soft-001',
     'one@example.test',
     'soft',
-    v_occurred_at
+    v_occurred_at - interval '2 minutes'
   );
   if v_result->>'status' <> 'recorded' or v_result->>'suppressed' <> 'false' then
     raise exception 'First soft bounce must be recorded without cooldown: %.', v_result;
@@ -217,11 +217,11 @@ begin
 
   perform public.record_resend_provider_event(
     'evt-soft-bounce-002','email.bounced','re-soft-002',
-    'one@example.test','soft',v_occurred_at + interval '1 minute'
+    'one@example.test','soft',v_occurred_at - interval '1 minute'
   );
   v_result := public.record_resend_provider_event(
     'evt-soft-bounce-003','email.bounced','re-soft-003',
-    'one@example.test','soft',v_occurred_at + interval '2 minutes'
+    'one@example.test','soft',v_occurred_at
   );
   if v_result->>'suppressed' <> 'true'
      or not exists (
