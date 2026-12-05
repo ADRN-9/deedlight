@@ -1,4 +1,25 @@
 -- Disposable PostgreSQL acceptance for the global delivery kill switch.
+do $kill_switch_initial_state$
+begin
+  if public.delivery_is_enabled() is not false then
+    raise exception 'Durable delivery switch must initialize disabled.';
+  end if;
+end;
+$kill_switch_initial_state$;
+
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000002', false);
+do $kill_switch_reject_non_admin$
+begin
+  begin
+    perform public.set_delivery_enabled(true, 'Unauthorized test enablement');
+    raise exception 'Non-admin unexpectedly enabled delivery.';
+  exception when insufficient_privilege then
+    null;
+  end;
+end;
+$kill_switch_reject_non_admin$;
+
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000007', false);
 do $kill_switch_privileges$
 begin
   if not (select relrowsecurity from pg_class where oid='public.delivery_runtime_control'::regclass) then
@@ -7,13 +28,19 @@ begin
 
   if has_table_privilege('anon','public.delivery_runtime_control','SELECT')
      or has_table_privilege('authenticated','public.delivery_runtime_control','SELECT')
-     or has_table_privilege('service_role','public.delivery_runtime_control','SELECT') then
-    raise exception 'Runtime control table must not be directly readable by application roles.';
+     or has_table_privilege('service_role','public.delivery_runtime_control','SELECT')
+     or has_table_privilege('anon','public.delivery_runtime_control_events','SELECT')
+     or has_table_privilege('authenticated','public.delivery_runtime_control_events','SELECT')
+     or has_table_privilege('service_role','public.delivery_runtime_control_events','SELECT') then
+    raise exception 'Runtime control and audit tables must not be directly readable by application roles.';
   end if;
 
   if has_function_privilege('anon','public.delivery_is_enabled()','EXECUTE')
      or has_function_privilege('authenticated','public.delivery_is_enabled()','EXECUTE')
      or not has_function_privilege('service_role','public.delivery_is_enabled()','EXECUTE')
+     or has_function_privilege('anon','public.set_delivery_enabled(boolean,text)','EXECUTE')
+     or not has_function_privilege('authenticated','public.set_delivery_enabled(boolean,text)','EXECUTE')
+     or has_function_privilege('service_role','public.set_delivery_enabled(boolean,text)','EXECUTE')
      or has_function_privilege('anon','public.release_delivery_claim(uuid,uuid,boolean)','EXECUTE')
      or has_function_privilege('authenticated','public.release_delivery_claim(uuid,uuid,boolean)','EXECUTE')
      or not has_function_privilege('service_role','public.release_delivery_claim(uuid,uuid,boolean)','EXECUTE') then
@@ -30,8 +57,7 @@ declare
   v_result jsonb;
   v_started_at timestamptz;
 begin
-  update public.delivery_runtime_control set enabled = true, updated_at = clock_timestamp()
-  where singleton_id = true;
+  perform public.set_delivery_enabled(true, 'Enable for disposable kill-switch acceptance.');
 
   insert into public.weekly_goodness_features (week_start)
   values ('2027-01-04'), ('2027-01-11'), ('2027-01-18')
@@ -56,9 +82,17 @@ begin
 
   if v_token is null then raise exception 'Could not claim pre-disabled fixture.'; end if;
 
-  update public.delivery_runtime_control set enabled = false, updated_at = clock_timestamp()
-  where singleton_id = true;
+  perform public.set_delivery_enabled(false, 'Disable for disposable kill-switch acceptance.');
   v_result := public.begin_delivery_transport(v_job_id,v_token);
+
+  if not exists (
+    select 1 from public.delivery_runtime_control_events
+    where actor_user_id = '00000000-0000-0000-0000-000000000007'
+      and enabled = false
+      and reason = 'Disable for disposable kill-switch acceptance.'
+  ) then
+    raise exception 'Kill-switch changes must produce an authenticated admin audit record.';
+  end if;
 
   if v_result->>'outcome' <> 'paused'
      or public.delivery_is_enabled() is not false
