@@ -619,5 +619,74 @@ set -e
 }
 grep -Fq "40P01" "$TMP_DIR/deadlock-a.out" "$TMP_DIR/deadlock-b.out"
 
+
+# Provider-event suppression and transport-start share one per-member lock.
+# Event wins: a complaint committed first must cancel a waiting transport.
+reset_member_state
+IFS='|' read -r event_first_job event_first_token < <(create_claimed_job "2027-03-01")
+create_barrier "provider-event-first"
+run_named_sql "deedlight-provider-event-first" "$TMP_DIR/provider-event-first.out" <<SQL &
+begin;
+select pg_advisory_xact_lock(hashtextextended('$USER_ID'::text,0));
+select public.test_wait_for_barrier('provider-event-first');
+set role service_role;
+select public.record_resend_provider_event(
+  'evt-concurrency-event-first','email.complained','re-event-first',
+  'two@example.test',null,clock_timestamp()
+);
+reset role;
+commit;
+SQL
+event_pid=$!
+wait_for_activity "deedlight-provider-event-first" "test_wait_for_barrier" active
+run_transport "deedlight-transport-after-provider-event" "$event_first_job" "$event_first_token" "$TMP_DIR/transport-after-provider-event.out" &
+transport_pid=$!
+wait_for_activity "deedlight-transport-after-provider-event" "begin_delivery_transport" lock
+release_barrier "provider-event-first"
+wait "$event_pid"
+wait "$transport_pid"
+assert_outcome "$TMP_DIR/transport-after-provider-event.out" "cancelled"
+run_sql -c "delete from public.delivery_recipient_suppressions where user_id='$USER_ID'::uuid"
+
+# Transport wins: an event waits for the in-flight authorization transaction.
+# The first authorization may complete, but every subsequent attempt is blocked.
+reset_member_state
+IFS='|' read -r transport_first_job transport_first_token < <(create_claimed_job "2027-03-08")
+create_barrier "provider-transport-first"
+run_sql <<SQL
+create or replace function public.test_hold_provider_transport()
+returns trigger language plpgsql as \$trigger\$
+begin
+  if new.transport_started_at is distinct from old.transport_started_at then
+    perform public.test_wait_for_barrier('provider-transport-first');
+  end if;
+  return new;
+end;
+\$trigger\$;
+drop trigger if exists deedlight_test_hold_provider_transport on public.delivery_ledger;
+create trigger deedlight_test_hold_provider_transport before update of transport_started_at
+on public.delivery_ledger for each row execute function public.test_hold_provider_transport();
+SQL
+run_transport "deedlight-provider-transport-first" "$transport_first_job" "$transport_first_token" "$TMP_DIR/provider-transport-first.out" &
+transport_pid=$!
+wait_for_activity "deedlight-provider-transport-first" "test_wait_for_barrier" active
+run_named_sql "deedlight-provider-event-after-transport" "$TMP_DIR/provider-event-after-transport.out" <<SQL &
+set role service_role;
+select public.record_resend_provider_event(
+  'evt-concurrency-transport-first','email.complained','re-event-after-transport',
+  'two@example.test',null,clock_timestamp()
+);
+reset role;
+SQL
+event_pid=$!
+wait_for_activity "deedlight-provider-event-after-transport" "record_resend_provider_event" lock
+release_barrier "provider-transport-first"
+wait "$transport_pid"
+wait "$event_pid"
+assert_outcome "$TMP_DIR/provider-transport-first.out" "started"
+run_transport "deedlight-provider-transport-retry" "$transport_first_job" "$transport_first_token" "$TMP_DIR/provider-transport-retry.out"
+assert_outcome "$TMP_DIR/provider-transport-retry.out" "cancelled"
+run_sql -c "drop trigger deedlight_test_hold_provider_transport on public.delivery_ledger; drop function public.test_hold_provider_transport()"
+
 echo "atomic_delivery_transport_concurrency: PASS"
-echo "Verified: Auth email replacement/confirmation, signup-preference first insert races, actual admin suspension/restore RPC and audit, rollback, expiry, stale tokens, deterministic 40P01, and lock-order races."
+echo "Verified: consent withdrawal, Auth email and suspension races, rollback, expiry, stale tokens, deterministic 40P01, and provider-event/transport lock ordering in both directions."
