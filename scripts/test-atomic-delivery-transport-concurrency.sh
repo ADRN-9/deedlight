@@ -707,7 +707,7 @@ assert_expired_after_ledger_lock() {
       transition_sql="select public.authorize_delivery_job('$job_id'::uuid,'$token'::uuid);"
       ;;
     retry_delivery_job)
-      transition_sql="select public.retry_delivery_job('$job_id'::uuid,'$token'::uuid,clock_timestamp()+interval '1 minute','expired_lease_test');"
+      transition_sql="select public.retry_delivery_job('$job_id'::uuid,'$token'::uuid,clock_timestamp()+interval '1 hour','expired_lease_test');"
       ;;
     mark_delivery_sent)
       transition_sql="select public.mark_delivery_sent('$job_id'::uuid,'$token'::uuid,'re-expired-lease-test');"
