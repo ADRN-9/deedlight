@@ -71,6 +71,9 @@ jobs:
       - name: Gentle delivery transport behavior
         run: node --test scripts/test-delivery-transport.mjs
 
+      - name: Resend provider webhook behavior
+        run: node --test scripts/test-provider-webhook.mjs
+
       - name: Local font asset integrity
         run: node --test scripts/test-local-font-assets.mjs
 
