@@ -568,6 +568,7 @@ test("a mid-batch kill switch disablement releases remaining claims and stops se
     jobs,
     gateway,
     isEnabled: async () => enabled,
+    clock: fixedClock,
     transport: {
       async send(currentJob) {
         sent.push(currentJob.jobId);
