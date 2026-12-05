@@ -136,7 +136,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = public, auth
-as $
+as $handle_new_user$
 begin
   insert into public.profiles (
     user_id,
@@ -156,7 +156,7 @@ begin
 
   return new;
 end;
-$;
+$handle_new_user$;
 
 do $auth_trigger_fixture$
 begin

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "\${DATABASE_URL:?DATABASE_URL is required}"
-if [[ "\${DEEDLIGHT_TEST_DISPOSABLE:-}" != "1" ]]; then
+: "${DATABASE_URL:?DATABASE_URL is required}"
+if [[ "${DEEDLIGHT_TEST_DISPOSABLE:-}" != "1" ]]; then
   echo "Refusing Deedlight concurrency tests: DEEDLIGHT_TEST_DISPOSABLE=1 is required." >&2
   exit 3
 fi
