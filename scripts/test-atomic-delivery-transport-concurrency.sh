@@ -71,7 +71,7 @@ release_barrier() {
 wait_for_activity() {
   local app_name="$1" fragment="$2" mode="$3" count
   for _ in $(seq 1 1000); do
-    count="$(run_sql -c "select count(*) from pg_stat_activity where application_name='$app_name' and query like '%$fragment%' and (('$mode'='active' and state='active') or ('$mode'='lock' and wait_event_type='Lock'))")"
+    count="$(run_sql -c "select count(*) from pg_stat_activity where application_name='$app_name' and query like '%$fragment%' and (('$mode'='active' and state='active') or ('$mode'='lock' and wait_event_type='Lock') or ('$mode'='sleep' and state='active' and wait_event='PgSleep'))")"
     if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then return 0; fi
     sleep 0.05
   done
@@ -107,6 +107,15 @@ SQL
 )"
   [[ "$result" == *"|"* ]] || { echo "Could not create claimed job: $result" >&2; exit 1; }
   printf '%s\n' "$result"
+}
+
+create_sent_provider_result() {
+  local key="$1" provider_result_id="$2"
+  run_sql -c "insert into public.delivery_ledger
+    (user_id,kind,delivery_key,scheduled_for,state,sent_at,provider_result_id)
+    values ('$USER_ID'::uuid,'weekly_newsletter','weekly:provider-result:$key',
+      clock_timestamp()-interval '1 hour','sent',
+      clock_timestamp()-interval '1 hour','$provider_result_id')"
 }
 
 create_daily_claimed_job() {
@@ -159,6 +168,14 @@ assert_ledger_unchanged() {
 
 reset_member_state() {
   run_sql <<SQL
+delete from public.delivery_recipient_suppressions
+where user_id in ('$USER_ID'::uuid, '$DAILY_USER_ID'::uuid);
+delete from public.delivery_provider_events
+where recipient_user_id in ('$USER_ID'::uuid, '$DAILY_USER_ID'::uuid);
+delete from public.delivery_ledger
+where user_id in ('$USER_ID'::uuid, '$DAILY_USER_ID'::uuid);
+delete from public.delivery_recipient_soft_bounce_cooldowns
+where user_id in ('$USER_ID'::uuid, '$DAILY_USER_ID'::uuid);
 update public.profiles set is_suspended=false where user_id='$USER_ID'::uuid;
 update public.newsletter_preferences
 set weekly_enabled=true,consented_at=coalesce(consented_at,clock_timestamp()),
@@ -511,7 +528,7 @@ SQL
 
 # Failed authorization and a trigger-raised transaction error leave the ledger unchanged.
 reset_member_state
-IFS='|' read -r rollback_job rollback_token < <(create_claimed_job "2027-01-04")
+IFS='|' read -r rollback_job rollback_token < <(create_claimed_job "2027-01-25")
 if run_named_sql "deedlight-wrong-token" "$TMP_DIR/wrong-token.out" <<SQL
 set role service_role;
 select public.begin_delivery_transport('$rollback_job'::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid);
@@ -549,7 +566,7 @@ run_sql -c "drop trigger deedlight_test_raise_transport on public.delivery_ledge
 
 # Claim expiry while waiting for the profile lock is synchronized, not time-based.
 reset_member_state
-IFS='|' read -r job_id token < <(create_claimed_job "2027-01-11")
+IFS='|' read -r job_id token < <(create_claimed_job "2027-02-15")
 create_barrier "expiry-profile-lock"
 run_named_sql "deedlight-expiry-lock-holder" "$TMP_DIR/expiry-lock-holder.out" <<SQL &
 begin;
@@ -572,7 +589,7 @@ fi
 grep -Fq "Delivery claim is not authorized" "$TMP_DIR/expiry-transport.out"
 
 # Stale claim tokens fail closed while a different token owns a live lease.
-IFS='|' read -r stale_job_id stale_token < <(create_claimed_job "2027-01-18")
+IFS='|' read -r stale_job_id stale_token < <(create_claimed_job "2027-02-22")
 if run_named_sql "deedlight-stale-token" "$TMP_DIR/stale-token.out" <<SQL
 set role service_role;
 select public.begin_delivery_transport('$stale_job_id'::uuid,'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid);
@@ -619,5 +636,141 @@ set -e
 }
 grep -Fq "40P01" "$TMP_DIR/deadlock-a.out" "$TMP_DIR/deadlock-b.out"
 
+
+# Provider-event suppression and transport-start share one per-member lock.
+# Event wins: a complaint committed first must cancel a waiting transport.
+reset_member_state
+create_sent_provider_result "event-first" "re-event-first"
+IFS='|' read -r event_first_job event_first_token < <(create_claimed_job "2027-03-01")
+create_barrier "provider-event-first"
+run_named_sql "deedlight-provider-event-first" "$TMP_DIR/provider-event-first.out" <<SQL &
+begin;
+select pg_advisory_xact_lock(hashtextextended('$USER_ID'::text,0));
+select public.test_wait_for_barrier('provider-event-first');
+set role service_role;
+select public.record_resend_provider_event(
+  'evt-concurrency-event-first','email.complained','re-event-first',
+  'two@example.test',null,clock_timestamp()
+);
+reset role;
+commit;
+SQL
+event_pid=$!
+wait_for_activity "deedlight-provider-event-first" "test_wait_for_barrier" active
+run_transport "deedlight-transport-after-provider-event" "$event_first_job" "$event_first_token" "$TMP_DIR/transport-after-provider-event.out" &
+transport_pid=$!
+wait_for_activity "deedlight-transport-after-provider-event" "begin_delivery_transport" lock
+release_barrier "provider-event-first"
+wait "$event_pid"
+wait "$transport_pid"
+assert_outcome "$TMP_DIR/transport-after-provider-event.out" "cancelled"
+run_sql -c "delete from public.delivery_recipient_suppressions where user_id='$USER_ID'::uuid"
+
+# Transport wins: an event waits for the in-flight authorization transaction.
+# The first authorization may complete, but every subsequent attempt is blocked.
+reset_member_state
+create_sent_provider_result "transport-first" "re-event-after-transport"
+IFS='|' read -r transport_first_job transport_first_token < <(create_claimed_job "2027-03-08")
+create_barrier "provider-transport-first"
+run_sql <<SQL
+create or replace function public.test_hold_provider_transport()
+returns trigger language plpgsql as \$trigger\$
+begin
+  if new.transport_started_at is distinct from old.transport_started_at then
+    perform public.test_wait_for_barrier('provider-transport-first');
+  end if;
+  return new;
+end;
+\$trigger\$;
+drop trigger if exists deedlight_test_hold_provider_transport on public.delivery_ledger;
+create trigger deedlight_test_hold_provider_transport before update of transport_started_at
+on public.delivery_ledger for each row execute function public.test_hold_provider_transport();
+SQL
+run_transport "deedlight-provider-transport-first" "$transport_first_job" "$transport_first_token" "$TMP_DIR/provider-transport-first.out" &
+transport_pid=$!
+wait_for_activity "deedlight-provider-transport-first" "begin_delivery_transport" active
+run_named_sql "deedlight-provider-event-after-transport" "$TMP_DIR/provider-event-after-transport.out" <<SQL &
+set role service_role;
+select public.record_resend_provider_event(
+  'evt-concurrency-transport-first','email.complained','re-event-after-transport',
+  'two@example.test',null,clock_timestamp()
+);
+reset role;
+SQL
+event_pid=$!
+wait_for_activity "deedlight-provider-event-after-transport" "record_resend_provider_event" lock
+release_barrier "provider-transport-first"
+wait "$transport_pid"
+wait "$event_pid"
+assert_outcome "$TMP_DIR/provider-transport-first.out" "started"
+run_transport "deedlight-provider-transport-retry" "$transport_first_job" "$transport_first_token" "$TMP_DIR/provider-transport-retry.out"
+assert_outcome "$TMP_DIR/provider-transport-retry.out" "cancelled"
+run_sql -c "drop trigger deedlight_test_hold_provider_transport on public.delivery_ledger; drop function public.test_hold_provider_transport()"
+
+# Every lease transition must sample clock_timestamp only after it acquires the ledger row lock.
+assert_expired_after_ledger_lock() {
+  local label="$1" week="$2" function_name="$3"
+  local job_id token holder_pid transition_pid transition_sql
+  reset_member_state
+  IFS='|' read -r job_id token < <(create_claimed_job "$week")
+  case "$function_name" in
+    authorize_delivery_job)
+      transition_sql="select public.authorize_delivery_job('$job_id'::uuid,'$token'::uuid);"
+      ;;
+    retry_delivery_job)
+      transition_sql="select public.retry_delivery_job('$job_id'::uuid,'$token'::uuid,clock_timestamp()+interval '1 hour','expired_lease_test');"
+      ;;
+    mark_delivery_sent)
+      transition_sql="select public.mark_delivery_sent('$job_id'::uuid,'$token'::uuid,'re-expired-lease-test');"
+      ;;
+    mark_delivery_failed)
+      transition_sql="select public.mark_delivery_failed('$job_id'::uuid,'$token'::uuid,'expired_lease_test');"
+      ;;
+    release_delivery_claim)
+      transition_sql="select public.release_delivery_claim('$job_id'::uuid,'$token'::uuid,false);"
+      ;;
+    *)
+      echo "Unsupported lease transition $function_name." >&2
+      exit 2
+      ;;
+  esac
+  create_barrier "$label"
+  run_named_sql "deedlight-$label-holder" "$TMP_DIR/$label-holder.out" <<SQL &
+begin;
+select id from public.delivery_ledger where id='$job_id'::uuid for update;
+select public.test_wait_for_barrier('$label');
+update public.delivery_ledger
+set claim_expires_at=clock_timestamp()-interval '1 second'
+where id='$job_id'::uuid and claim_token='$token'::uuid;
+commit;
+SQL
+  holder_pid=$!
+  wait_for_activity "deedlight-$label-holder" "test_wait_for_barrier" active
+  run_named_sql "deedlight-$label-transition" "$TMP_DIR/$label-transition.out" <<SQL &
+set role service_role;
+$transition_sql
+reset role;
+SQL
+  transition_pid=$!
+  wait_for_activity "deedlight-$label-transition" "$function_name" lock
+  release_barrier "$label"
+  wait "$holder_pid"
+  if wait "$transition_pid"; then
+    echo "Expired lease unexpectedly passed $function_name after a row-lock wait." >&2
+    exit 1
+  fi
+  grep -Fq "Delivery claim is not authorized" "$TMP_DIR/$label-transition.out" || {
+    echo "$function_name did not reject the expired lease after lock acquisition:" >&2
+    cat "$TMP_DIR/$label-transition.out" >&2
+    exit 1
+  }
+}
+
+assert_expired_after_ledger_lock "lease-authorize-after-lock" "2027-04-01" "authorize_delivery_job"
+assert_expired_after_ledger_lock "lease-retry-after-lock" "2027-04-08" "retry_delivery_job"
+assert_expired_after_ledger_lock "lease-sent-after-lock" "2027-04-15" "mark_delivery_sent"
+assert_expired_after_ledger_lock "lease-failed-after-lock" "2027-04-22" "mark_delivery_failed"
+assert_expired_after_ledger_lock "lease-release-after-lock" "2027-04-29" "release_delivery_claim"
+
 echo "atomic_delivery_transport_concurrency: PASS"
-echo "Verified: Auth email replacement/confirmation, signup-preference first insert races, actual admin suspension/restore RPC and audit, rollback, expiry, stale tokens, deterministic 40P01, and lock-order races."
+echo "Verified: consent withdrawal, Auth email and suspension races, rollback, post-lock lease expiry across authorize/retry/sent/failed/release, stale tokens, deterministic 40P01, and provider-event/transport lock ordering in both directions."

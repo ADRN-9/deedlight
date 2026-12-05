@@ -11,20 +11,28 @@ export type DeliveryProcessingResult =
   | "cancelled"
   | "sent"
   | "retried"
-  | "failed";
+  | "failed"
+  | "paused";
 
 export async function processClaimedDelivery(input: {
   job: ClaimedDeliveryJob;
   gateway: DeliveryGateway;
   transport: DeliveryTransport;
   clock?: () => Date;
+  isEnabled?: () => Promise<boolean>;
 }): Promise<DeliveryProcessingResult> {
   const {
     job,
     gateway,
     transport,
     clock = () => new Date(),
+    isEnabled = async () => true,
   } = input;
+
+  if (!(await isEnabled())) {
+    await gateway.releaseClaim(job, false);
+    return "paused";
+  }
 
   if (!(await gateway.authorize(job))) {
     return "cancelled";
@@ -34,6 +42,7 @@ export async function processClaimedDelivery(input: {
   // recipient identity. No separately resolved email is trusted for delivery.
   const transportStart = await gateway.beginTransport(job);
   if (transportStart.outcome === "cancelled") return "cancelled";
+  if (transportStart.outcome === "paused") return "paused";
   if (transportStart.outcome === "failed") return "failed";
 
   const recipient = { email: transportStart.recipientEmail };
@@ -47,6 +56,13 @@ export async function processClaimedDelivery(input: {
   if (elapsed >= PROVIDER_IDEMPOTENCY_SAFETY_MS) {
     await gateway.markFailed(job, "provider_idempotency_window_expired");
     return "failed";
+  }
+
+  // Re-read the global switch after atomic authorization and immediately before
+  // the external request. A request already started cannot be recalled.
+  if (!(await isEnabled())) {
+    await gateway.releaseClaim(job, !transportStart.transportStartedPreviously);
+    return "paused";
   }
 
   const outcome = await transport.send(job, recipient);
@@ -70,6 +86,52 @@ export async function processClaimedDelivery(input: {
     return "failed";
   }
 
-  await gateway.retry(job, retryAt, outcome.errorCode);
-  return "retried";
+  const requeued = await gateway.retry(job, retryAt, outcome.errorCode);
+  return requeued ? "retried" : "failed";
+}
+
+
+export type DeliveryBatchSummary = {
+  sent: number;
+  retried: number;
+  failed: number;
+  cancelled: number;
+  paused: number;
+  processingErrors: number;
+};
+
+export async function processClaimedDeliveryBatch(input: {
+  jobs: ClaimedDeliveryJob[];
+  gateway: DeliveryGateway;
+  transport: DeliveryTransport;
+  isEnabled: () => Promise<boolean>;
+  clock?: () => Date;
+  onError?: (job: ClaimedDeliveryJob) => void;
+}): Promise<DeliveryBatchSummary> {
+  const summary: DeliveryBatchSummary = {
+    sent: 0,
+    retried: 0,
+    failed: 0,
+    cancelled: 0,
+    paused: 0,
+    processingErrors: 0,
+  };
+
+  for (const job of input.jobs) {
+    try {
+      const result = await processClaimedDelivery({
+        job,
+        gateway: input.gateway,
+        transport: input.transport,
+        isEnabled: input.isEnabled,
+        clock: input.clock,
+      });
+      summary[result] += 1;
+    } catch {
+      summary.processingErrors += 1;
+      input.onError?.(job);
+    }
+  }
+
+  return summary;
 }

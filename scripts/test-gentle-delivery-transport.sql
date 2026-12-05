@@ -18,6 +18,9 @@ as $invitation_fixture$
 $invitation_fixture$;
 
 \ir ../supabase/migrations/202612040023_atomic_delivery_transport_authorization.sql
+\ir ../supabase/migrations/202612050024_resend_provider_event_suppression.sql
+\ir ../supabase/migrations/202612050025_delivery_global_kill_switch.sql
+\ir ../supabase/migrations/202612050026_delivery_claim_lease_clock.sql
 
 do $initial_transport_test$
 begin
@@ -222,8 +225,37 @@ update auth.users
 set email = 'delivery-current@example.test'
 where id = '00000000-0000-0000-0000-000000000002';
 
+-- Create the disposable authenticated administrator before exercising the admin-only durable switch.
+alter table public.profiles
+  add column if not exists role text not null default 'member';
+
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, auth, pg_temp
+as $is_admin$
+  select exists (
+    select 1 from public.profiles p
+    where p.user_id = auth.uid()
+      and p.role = 'admin'
+      and not p.is_suspended
+  );
+$is_admin$;
+
+insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data)
+values ('00000000-0000-0000-0000-000000000007', 'delivery-admin@example.test', clock_timestamp(), '{}'::jsonb);
+
+update public.profiles
+set role = 'admin', is_suspended = false
+where user_id = '00000000-0000-0000-0000-000000000007';
+
+-- Prove the durable switch starts disabled and the admin RPC is the only enablement path.
+\ir test-delivery-global-kill-switch.sql
+
 set role service_role;
-do $$
+do $transport_test$
 declare
   v_now timestamptz := transaction_timestamp();
   v_database_now timestamptz;
@@ -289,13 +321,13 @@ begin
     v_claim_expires_at - v_database_now;
 
   if v_database_now is distinct from v_now
-     or v_claimed_at is distinct from v_now then
-    raise exception 'Fixture and authorization database clocks differ: fixture=%, database_now=%, claimed_at=%.',
-      v_now, v_database_now, v_claimed_at;
+     or v_claimed_at < v_database_now
+     or v_claimed_at > v_wall_clock then
+    raise exception 'Claim lease timestamp was not sampled after row lock: fixture=%, database_now=%, wall_clock=%, claimed_at=%.',
+      v_now, v_database_now, v_wall_clock, v_claimed_at;
   end if;
 
-  if v_claim_expires_at is distinct from v_now + interval '5 minutes'
-     or v_claim_expires_at <= v_database_now
+  if v_claim_expires_at is distinct from v_claimed_at + interval '5 minutes'
      or v_claim_expires_at <= v_wall_clock then
     raise exception 'New claim lease is not live for five minutes: database_now=%, wall_clock=%, expires_at=%.',
       v_database_now, v_wall_clock, v_claim_expires_at;
@@ -376,7 +408,7 @@ begin
     null;
   end;
 end;
-$$;
+$transport_test$;
 reset role;
 commit;
 
@@ -414,12 +446,11 @@ as $is_admin$
   );
 $is_admin$;
 
-insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data)
-values ('00000000-0000-0000-0000-000000000007', 'delivery-admin@example.test', clock_timestamp(), '{}'::jsonb);
-
 update public.profiles
 set role = 'admin', is_suspended = false
 where user_id = '00000000-0000-0000-0000-000000000007';
+
+\ir test-provider-event-suppression.sql
 
 create table if not exists public.deedlight_test_barriers (
   barrier_name text primary key,
@@ -449,3 +480,4 @@ begin
   end loop;
 end;
 $barrier$;
+

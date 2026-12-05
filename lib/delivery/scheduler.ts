@@ -1,6 +1,6 @@
 import { parseDeliveryRuntimeConfig } from "./config.ts";
 import { createResendTransport } from "./resend-transport.ts";
-import { processClaimedDelivery } from "./run-delivery.ts";
+import { processClaimedDeliveryBatch } from "./run-delivery.ts";
 import { createSupabaseDeliveryRuntime } from "./supabase-runtime.ts";
 
 export const DAILY_DELIVERY_CRON = "*/5 * * * *";
@@ -15,6 +15,7 @@ export type DeliverySchedulerSummary = {
   retried: number;
   failed: number;
   cancelled: number;
+  paused: number;
   processingErrors: number;
   ignored: boolean;
 };
@@ -32,6 +33,7 @@ export async function runScheduledDelivery(
     retried: 0,
     failed: 0,
     cancelled: 0,
+    paused: 0,
     processingErrors: 0,
     ignored: false,
   };
@@ -59,6 +61,11 @@ export async function runScheduledDelivery(
     siteOrigin: config.siteOrigin,
   });
 
+  if (!(await runtime.isDeliveryEnabled())) {
+    summary.enabled = false;
+    return summary;
+  }
+
   if (input.cron === DAILY_DELIVERY_CRON) {
     summary.enqueued = await runtime.enqueueDaily(
       scheduledAt,
@@ -71,24 +78,26 @@ export async function runScheduledDelivery(
   const jobs = await runtime.claim(scheduledAt, config.batchSize);
   summary.claimed = jobs.length;
 
-  for (const job of jobs) {
-    try {
-      const result = await processClaimedDelivery({
-        job,
-        gateway: runtime,
-        transport,
-      });
-      summary[result] += 1;
-    } catch {
-      // Do not leak recipient or provider details. The finite claim lease allows a
-      // later scheduler invocation to reclaim safely with the same provider key.
-      summary.processingErrors += 1;
+  const batch = await processClaimedDeliveryBatch({
+    jobs,
+    gateway: runtime,
+    transport,
+    isEnabled: async () => {
+      try {
+        return parseDeliveryRuntimeConfig(env).enabled && await runtime.isDeliveryEnabled();
+      } catch {
+        return false;
+      }
+    },
+    onError: (job) => {
+      // Do not leak recipient or provider details.
       console.error("Delivery job processing failed", {
         jobId: job.jobId,
         kind: job.kind,
       });
-    }
-  }
+    },
+  });
+  Object.assign(summary, batch);
 
   console.log("Delivery scheduler summary", summary);
   return summary;

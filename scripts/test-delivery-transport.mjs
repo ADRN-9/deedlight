@@ -3,7 +3,10 @@ import test from "node:test";
 
 import { parseDeliveryRuntimeConfig } from "../lib/delivery/config.ts";
 import { createResendTransport } from "../lib/delivery/resend-transport.ts";
-import { processClaimedDelivery } from "../lib/delivery/run-delivery.ts";
+import {
+  processClaimedDelivery,
+  processClaimedDeliveryBatch,
+} from "../lib/delivery/run-delivery.ts";
 import { SupabaseDeliveryRuntime } from "../lib/delivery/supabase-runtime.ts";
 import {
   DAILY_DELIVERY_CRON,
@@ -60,6 +63,7 @@ function fakeGateway(options = {}) {
           outcome: "started",
           startedAt: options.firstTransportAt ?? new Date(fixedNow),
           recipientEmail: "a@b.com",
+          transportStartedPreviously: false,
         };
       },
       async markSent(_job, id) {
@@ -70,6 +74,10 @@ function fakeGateway(options = {}) {
       },
       async retry(_job, retryAt, code) {
         events.push(`retry:${code}:${retryAt.toISOString()}`);
+        return options.retryResult ?? true;
+      },
+      async releaseClaim(_job, clearTransportStartedAt) {
+        events.push(`release:${clearTransportStartedAt}`);
       },
     },
   };
@@ -269,6 +277,7 @@ test("Supabase runtime retries one confirmed 40P01 and returns the bound recipie
           outcome: "started",
           transport_started_at: "2026-09-23T20:00:00.000Z",
           recipient_email: "bound-current@example.test",
+          transport_started_previously: false,
         },
         error: null,
       };
@@ -279,6 +288,7 @@ test("Supabase runtime retries one confirmed 40P01 and returns the bound recipie
     outcome: "started",
     startedAt: new Date("2026-09-23T20:00:00.000Z"),
     recipientEmail: "bound-current@example.test",
+    transportStartedPreviously: false,
   });
   assert.equal(calls, 2);
 });
@@ -441,4 +451,148 @@ test("a provider failure never becomes a sent terminal state", async () => {
   assert.equal(result, "failed");
   assert.equal(events.some((event) => event.startsWith("sent:")), false);
   assert(events.includes("failed:provider_auth_rejected"));
+});
+
+
+test("timeout and ambiguous provider outcomes retry without marking a delivery sent", async () => {
+  for (const errorCode of ["provider_timeout", "provider_ambiguous_response"]) {
+    const { gateway, events } = fakeGateway();
+    const result = await processClaimedDelivery({
+      job,
+      gateway,
+      transport: { async send() { return { status: "temporary_failure", errorCode }; } },
+      clock: fixedClock,
+    });
+    assert.equal(result, "retried");
+    assert(events.includes(`retry:${errorCode}:2026-09-23T20:05:00.000Z`));
+    assert.equal(events.some((event) => event.startsWith("sent:")), false);
+  }
+});
+
+test("ambiguous database retry or terminal-write outcomes fail closed for lease recovery", async () => {
+  {
+    const { gateway, events } = fakeGateway();
+    gateway.retry = async () => { events.push("retry:ambiguous"); throw new Error("database response lost"); };
+    await assert.rejects(processClaimedDelivery({
+      job,
+      gateway,
+      transport: { async send() { return { status: "temporary_failure", errorCode: "provider_timeout" }; } },
+      clock: fixedClock,
+    }), /database response lost/);
+    assert.equal(events.some((event) => event.startsWith("sent:")), false);
+    assert.equal(events.some((event) => event.startsWith("failed:")), false);
+  }
+  {
+    const { gateway, events } = fakeGateway();
+    gateway.markSent = async () => { events.push("sent:response-lost"); throw new Error("terminal response lost"); };
+    await assert.rejects(processClaimedDelivery({
+      job,
+      gateway,
+      transport: { async send() { return { status: "sent", providerResultId: "provider-accepted" }; } },
+      clock: fixedClock,
+    }), /terminal response lost/);
+    assert.equal(events.some((event) => event.startsWith("retry:")), false);
+    assert.equal(events.some((event) => event.startsWith("failed:")), false);
+  }
+});
+
+
+test("retry exhaustion is reported as failed when SQL returns false", async () => {
+  const { gateway, events } = fakeGateway({ retryResult: false });
+  const result = await processClaimedDelivery({
+    job,
+    gateway,
+    transport: { async send() { return { status: "temporary_failure", errorCode: "provider_timeout" }; } },
+    clock: fixedClock,
+  });
+  assert.equal(result, "failed");
+  assert(events.some((event) => event.startsWith("retry:provider_timeout:")));
+  assert.equal(events.some((event) => event.startsWith("sent:")), false);
+});
+
+test("Supabase retry preserves the SQL false terminal-exhaustion result", async () => {
+  const runtime = new SupabaseDeliveryRuntime({
+    async rpc() { return { data: false, error: null }; },
+  });
+  assert.equal(await runtime.retry(job, new Date("2026-09-23T20:05:00.000Z"), "provider_timeout"), false);
+});
+
+test("a kill switch disabled after authorization prevents the provider request", async () => {
+  const { gateway, events } = fakeGateway();
+  let checks = 0;
+  let sent = false;
+  const result = await processClaimedDelivery({
+    job,
+    gateway,
+    transport: { async send() { sent = true; return { status: "sent", providerResultId: "must-not-send" }; } },
+    isEnabled: async () => ++checks === 1,
+    clock: fixedClock,
+  });
+  assert.equal(result, "paused");
+  assert.equal(sent, false);
+  assert(events.includes("release:true"));
+});
+
+test("a prior provider attempt keeps its idempotency marker when the kill switch pauses retry", async () => {
+  const { gateway, events } = fakeGateway({
+    transportStart: {
+      outcome: "started",
+      startedAt: new Date(fixedNow),
+      recipientEmail: "a@b.com",
+      transportStartedPreviously: true,
+    },
+  });
+  let checks = 0;
+  let sent = false;
+  const result = await processClaimedDelivery({
+    job,
+    gateway,
+    transport: { async send() { sent = true; return { status: "sent", providerResultId: "must-not-send" }; } },
+    isEnabled: async () => ++checks === 1,
+    clock: fixedClock,
+  });
+  assert.equal(result, "paused");
+  assert.equal(sent, false);
+  assert(events.includes("release:false"));
+});
+
+test("a mid-batch kill switch disablement releases remaining claims and stops sends", async () => {
+  const { gateway, events } = fakeGateway();
+  const jobs = [
+    job,
+    { ...job, jobId: "55555555-5555-5555-5555-555555555555", claimToken: "66666666-6666-6666-6666-666666666666" },
+  ];
+  let enabled = true;
+  const sent = [];
+  const summary = await processClaimedDeliveryBatch({
+    jobs,
+    gateway,
+    isEnabled: async () => enabled,
+    clock: fixedClock,
+    transport: {
+      async send(currentJob) {
+        sent.push(currentJob.jobId);
+        enabled = false;
+        return { status: "sent", providerResultId: "provider-first" };
+      },
+    },
+  });
+  assert.deepEqual(sent, [job.jobId]);
+  assert.equal(summary.sent, 1);
+  assert.equal(summary.paused, 1);
+  assert.equal(summary.processingErrors, 0);
+  assert(events.includes("release:false"));
+});
+
+
+test("Supabase runtime reads the durable global kill switch and fails closed on errors", async () => {
+  const disabled = new SupabaseDeliveryRuntime({
+    async rpc() { return { data: false, error: null }; },
+  });
+  assert.equal(await disabled.isDeliveryEnabled(), false);
+
+  const unavailable = new SupabaseDeliveryRuntime({
+    async rpc() { return { data: true, error: { message: "database unavailable" } }; },
+  });
+  await assert.rejects(unavailable.isDeliveryEnabled(), /read delivery kill switch/);
 });
