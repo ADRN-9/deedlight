@@ -297,3 +297,148 @@ test("Supabase runtime bounds repeated 40P01 and fails closed without a provider
   });
   assert.equal(calls, 2);
 });
+
+
+test("Resend classifies rate limits and request timeouts as retryable", async () => {
+  for (const status of [408, 429, 500, 502, 503, 504]) {
+    const transport = createResendTransport(
+      { apiKey: "x", fromEmail: "x@y.com", siteOrigin: "https://example.com" },
+      async () => new Response("", { status }),
+    );
+    assert.deepEqual(
+      await transport.send(job, { email: "a@b.com" }),
+      { status: "temporary_failure", errorCode: `provider_http_${status}` },
+      `HTTP ${status} should be retryable`,
+    );
+  }
+});
+
+test("Resend classifies authentication and validation rejection as permanent", async () => {
+  for (const status of [400, 401, 403, 404, 422]) {
+    const transport = createResendTransport(
+      { apiKey: "x", fromEmail: "x@y.com", siteOrigin: "https://example.com" },
+      async () => new Response("", { status }),
+    );
+    assert.deepEqual(
+      await transport.send(job, { email: "a@b.com" }),
+      { status: "permanent_failure", errorCode: status === 401 || status === 403 ? "provider_auth_rejected" : `provider_http_${status}` },
+      `HTTP ${status} should be terminal`,
+    );
+  }
+});
+
+test("Resend treats a provider idempotency conflict as permanent", async () => {
+  const transport = createResendTransport(
+    { apiKey: "x", fromEmail: "x@y.com", siteOrigin: "https://example.com" },
+    async () => new Response(JSON.stringify({ name: "idempotency_key_payload_mismatch" }), { status: 409 }),
+  );
+  assert.deepEqual(
+    await transport.send(job, { email: "a@b.com" }),
+    { status: "permanent_failure", errorCode: "provider_idempotency_conflict" },
+  );
+});
+
+test("malformed 409 response remains retryable rather than being mistaken for a definite conflict", async () => {
+  const transport = createResendTransport(
+    { apiKey: "x", fromEmail: "x@y.com", siteOrigin: "https://example.com" },
+    async () => new Response("not-json", { status: 409 }),
+  );
+  assert.deepEqual(
+    await transport.send(job, { email: "a@b.com" }),
+    { status: "temporary_failure", errorCode: "provider_idempotency_in_progress" },
+  );
+});
+
+test("network errors and timeouts are classified without exposing provider details", async () => {
+  for (const error of [
+    new TypeError("socket reset with sensitive transport detail"),
+    Object.assign(new Error("request timed out"), { name: "TimeoutError" }),
+  ]) {
+    const transport = createResendTransport(
+      { apiKey: "x", fromEmail: "x@y.com", siteOrigin: "https://example.com" },
+      async () => { throw error; },
+    );
+    const outcome = await transport.send(job, { email: "a@b.com" });
+    assert.equal(outcome.status, "temporary_failure");
+    assert.equal(outcome.errorCode, error.name === "TimeoutError" ? "provider_timeout" : "provider_network_error");
+    assert.doesNotMatch(JSON.stringify(outcome), /sensitive transport detail|request timed out/);
+  }
+});
+
+test("successful HTTP responses with invalid, oversized or unreadable IDs remain ambiguous", async () => {
+  const responses = [
+    new Response("{", { status: 200 }),
+    new Response(JSON.stringify({ id: "" }), { status: 200 }),
+    new Response(JSON.stringify({ id: "x".repeat(256) }), { status: 200 }),
+    {
+      ok: true,
+      status: 200,
+      async json() { throw new Error("body stream failed"); },
+    },
+  ];
+  for (const response of responses) {
+    const transport = createResendTransport(
+      { apiKey: "x", fromEmail: "x@y.com", siteOrigin: "https://example.com" },
+      async () => response,
+    );
+    assert.deepEqual(
+      await transport.send(job, { email: "a@b.com" }),
+      { status: "temporary_failure", errorCode: "provider_ambiguous_response" },
+    );
+  }
+});
+
+test("the same logical delivery keeps one idempotency key and identical request body across retries", async () => {
+  const calls = [];
+  const transport = createResendTransport(
+    { apiKey: "x", fromEmail: "x@y.com", siteOrigin: "https://example.com" },
+    async (_url, init) => {
+      calls.push({ key: init.headers["Idempotency-Key"], body: init.body });
+      return new Response("", { status: 503 });
+    },
+  );
+  await transport.send(job, { email: "a@b.com" });
+  await transport.send(job, { email: "a@b.com" });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].key, calls[1].key);
+  assert.equal(calls[0].body, calls[1].body);
+});
+
+test("retry is refused when the next delay reaches the provider idempotency safety boundary", async () => {
+  const { gateway, events } = fakeGateway({
+    firstTransportAt: new Date(fixedNow.getTime() - (23 * 60 * 60 * 1000 - 5 * 60 * 1000)),
+  });
+  let sendCount = 0;
+  const result = await processClaimedDelivery({
+    job,
+    gateway,
+    transport: {
+      async send() {
+        sendCount += 1;
+        return { status: "temporary_failure", errorCode: "provider_ambiguous_response" };
+      },
+    },
+    clock: fixedClock,
+  });
+  assert.equal(result, "failed");
+  assert.equal(sendCount, 1);
+  assert(events.includes("failed:provider_idempotency_window_expired"));
+  assert.equal(events.some((event) => event.startsWith("retry:")), false);
+});
+
+test("a provider failure never becomes a sent terminal state", async () => {
+  const { gateway, events } = fakeGateway();
+  const result = await processClaimedDelivery({
+    job,
+    gateway,
+    transport: {
+      async send() {
+        return { status: "permanent_failure", errorCode: "provider_auth_rejected" };
+      },
+    },
+    clock: fixedClock,
+  });
+  assert.equal(result, "failed");
+  assert.equal(events.some((event) => event.startsWith("sent:")), false);
+  assert(events.includes("failed:provider_auth_rejected"));
+});
