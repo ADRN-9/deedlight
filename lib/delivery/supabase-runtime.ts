@@ -46,6 +46,12 @@ export class SupabaseDeliveryRuntime implements DeliveryGateway {
     this.client = client;
   }
 
+  async isDeliveryEnabled(): Promise<boolean> {
+    const { data, error } = await this.client.rpc("delivery_is_enabled");
+    if (error || typeof data !== "boolean") fail("read delivery kill switch");
+    return data;
+  }
+
   async enqueueDaily(now: Date, limit: number) {
     const { data, error } = await this.client.rpc("enqueue_due_daily_reminders", {
       p_now: now.toISOString(),
@@ -97,15 +103,22 @@ export class SupabaseDeliveryRuntime implements DeliveryGateway {
       }
       const result = data as Record<string, unknown>;
       if (result.outcome === "cancelled") return { outcome: "cancelled" as const };
+      if (result.outcome === "paused") return { outcome: "paused" as const };
       if (result.outcome !== "started" || typeof result.transport_started_at !== "string" ||
-          typeof result.recipient_email !== "string" || !result.recipient_email.trim()) {
+          typeof result.recipient_email !== "string" || !result.recipient_email.trim() ||
+          typeof result.transport_started_previously !== "boolean") {
         return { outcome: "failed" as const, errorCode: "transport_start_invalid_response" };
       }
       const startedAt = new Date(result.transport_started_at);
       if (Number.isNaN(startedAt.getTime())) {
         return { outcome: "failed" as const, errorCode: "transport_start_invalid_timestamp" };
       }
-      return { outcome: "started" as const, startedAt, recipientEmail: result.recipient_email };
+      return {
+        outcome: "started" as const,
+        startedAt,
+        recipientEmail: result.recipient_email,
+        transportStartedPreviously: result.transport_started_previously,
+      };
     }
     return { outcome: "failed" as const, errorCode: "database_deadlock" };
   }
@@ -128,14 +141,24 @@ export class SupabaseDeliveryRuntime implements DeliveryGateway {
     if (error || data !== true) fail("mark failed");
   }
 
-  async retry(job: ClaimedDeliveryJob, retryAt: Date, errorCode: string): Promise<void> {
+  async retry(job: ClaimedDeliveryJob, retryAt: Date, errorCode: string): Promise<boolean> {
     const { data, error } = await this.client.rpc("retry_delivery_job", {
       p_job_id: job.jobId,
       p_claim_token: job.claimToken,
       p_retry_at: retryAt.toISOString(),
       p_error_code: errorCode,
     });
-    if (error || data !== true) fail("retry job");
+    if (error || typeof data !== "boolean") fail("retry job");
+    return data;
+  }
+
+  async releaseClaim(job: ClaimedDeliveryJob, clearTransportStartedAt: boolean): Promise<void> {
+    const { data, error } = await this.client.rpc("release_delivery_claim", {
+      p_job_id: job.jobId,
+      p_claim_token: job.claimToken,
+      p_clear_transport_started_at: clearTransportStartedAt,
+    });
+    if (error || data !== true) fail("release delivery claim");
   }
 
 }
