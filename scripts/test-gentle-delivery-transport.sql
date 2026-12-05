@@ -422,7 +422,7 @@ update public.profiles
 set role = 'admin', is_suspended = false
 where user_id = '00000000-0000-0000-0000-000000000007';
 
-\\ir test-provider-event-suppression.sql
+\ir test-provider-event-suppression.sql
 
 create table if not exists public.deedlight_test_barriers (
   barrier_name text primary key,
