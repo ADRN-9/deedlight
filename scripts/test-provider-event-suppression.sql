@@ -29,6 +29,28 @@ begin
 end;
 $provider_event_privileges$;
 
+-- Create a dedicated claimed-delivery fixture so this suite does not suppress
+-- the member identity reused by the independent lock-order tests.
+update auth.users
+set email_confirmed_at = clock_timestamp()
+where id = '00000000-0000-0000-0000-000000000006';
+
+insert into auth.users (id, email, email_confirmed_at, raw_user_meta_data)
+values (
+  '00000000-0000-0000-0000-000000000008',
+  'provider-complaint@example.test',
+  clock_timestamp(),
+  '{}'::jsonb
+);
+
+insert into public.delivery_ledger (user_id, kind, delivery_key, scheduled_for)
+values (
+  '00000000-0000-0000-0000-000000000006',
+  'weekly_newsletter',
+  'weekly:' || date_trunc('week', timezone('UTC', clock_timestamp()))::date::text,
+  clock_timestamp() - interval '1 minute'
+);
+
 set role service_role;
 do $provider_event_behavior$
 declare
@@ -43,7 +65,7 @@ begin
     'evt-hard-bounce-001',
     'email.bounced',
     're-hard-001',
-    'delivery-current@example.test',
+    'signup-atomic@example.test',
     'hard',
     v_occurred_at
   );
@@ -55,7 +77,7 @@ begin
     'evt-hard-bounce-001',
     'email.bounced',
     're-hard-001',
-    'delivery-current@example.test',
+    'signup-atomic@example.test',
     'hard',
     v_occurred_at
   );
@@ -95,7 +117,7 @@ begin
     'evt-complaint-001',
     'email.complained',
     're-complaint-001',
-    'signup-atomic@example.test',
+    'provider-complaint@example.test',
     null,
     v_occurred_at
   );
@@ -162,7 +184,7 @@ begin
   into v_job_id, v_token
   from public.claim_delivery_jobs(clock_timestamp() + interval '2 minutes', 100)
   where delivery_key like 'weekly:%'
-    and user_id = '00000000-0000-0000-0000-000000000002'
+    and user_id = '00000000-0000-0000-0000-000000000006'
   limit 1;
 
   if v_job_id is null or v_token is null then
@@ -186,18 +208,18 @@ begin
 
   if exists (
     select 1 from public.delivery_recipient_suppressions
-    where user_id = '00000000-0000-0000-0000-000000000001'
+    where user_id in ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002')
   ) then
-    raise exception 'Soft bounce incorrectly created a permanent suppression.';
+    raise exception 'Soft bounce or unrelated member was incorrectly suppressed.';
   end if;
 
   if not exists (
     select 1 from public.delivery_recipient_suppressions
-    where user_id = '00000000-0000-0000-0000-000000000002'
+    where user_id = '00000000-0000-0000-0000-000000000006'
       and reason = 'hard_bounce'
   ) or not exists (
     select 1 from public.delivery_recipient_suppressions
-    where user_id = '00000000-0000-0000-0000-000000000006'
+    where user_id = '00000000-0000-0000-0000-000000000008'
       and reason = 'complaint'
   ) or not exists (
     select 1 from public.delivery_recipient_suppressions
@@ -223,7 +245,7 @@ begin
 
   if not exists (
     select 1 from public.delivery_ledger
-    where user_id = '00000000-0000-0000-0000-000000000002'
+    where user_id = '00000000-0000-0000-0000-000000000006'
       and delivery_key like 'weekly:%'
       and state = 'cancelled'
       and error_code = 'provider_recipient_suppressed'
