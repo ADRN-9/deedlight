@@ -192,6 +192,7 @@ begin
     'hard',
     v_occurred_at - interval '1 minute'
   );
+
   v_result := public.record_resend_provider_event(
     'evt-provider-suppressed-001',
     'email.suppressed',
