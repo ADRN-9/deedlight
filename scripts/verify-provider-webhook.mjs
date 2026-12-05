@@ -14,8 +14,9 @@ const expect = (condition, message) => assert.ok(condition, message);
 
 const verifyIndex = route.indexOf("const verified = await verifyResendWebhookSignature");
 const parseIndex = route.indexOf("event = parseResendProviderEvent");
+const clientIndex = route.indexOf("const client = createClient");
 const rpcIndex = route.indexOf('client.rpc("record_resend_provider_event"');
-expect(verifyIndex >= 0 && parseIndex > verifyIndex && rpcIndex > parseIndex, "raw provider payload must be verified and parsed before persistence");
+expect(verifyIndex >= 0 && parseIndex > verifyIndex && clientIndex > verifyIndex && rpcIndex > parseIndex, "raw provider payload must be verified before client creation and persistence");
 expect(route.includes("request.body.getReader()"), "webhook request bodies must be streamed with a strict size bound");
 expect(route.includes("payload: rawPayload"), "HMAC verification must use the original request bytes");
 expect(!route.includes("request.json()"), "signature verification must use the exact raw request body");
