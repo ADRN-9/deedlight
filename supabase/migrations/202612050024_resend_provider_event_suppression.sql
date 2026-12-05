@@ -105,7 +105,7 @@ declare
   v_reason text;
   v_soft_count integer;
   v_window_start timestamptz;
-  v_now timestamptz := clock_timestamp();
+  v_now timestamptz;
 begin
   select e.* into v_event
   from public.delivery_provider_events e
@@ -126,6 +126,7 @@ begin
   end if;
 
   perform pg_advisory_xact_lock(hashtextextended(v_user_id::text, 0));
+  v_now := clock_timestamp();
 
   update public.delivery_provider_events
   set recipient_user_id = v_user_id
@@ -200,6 +201,7 @@ begin
           public.delivery_recipient_soft_bounce_cooldowns.cooldown_until,
           excluded.cooldown_until
         );
+      return true;
     end if;
   end if;
 
@@ -235,7 +237,7 @@ begin
       and delivery_ledger_id is null
     returning id
   loop
-    perform public.apply_resend_provider_event_effects(v_event_id);
+    v_suppressed := public.apply_resend_provider_event_effects(v_event_id);
   end loop;
 
   return new;
@@ -272,6 +274,7 @@ declare
   v_email text := lower(btrim(coalesce(p_recipient_email, '')));
   v_existing public.delivery_provider_events%rowtype;
   v_inserted boolean := false;
+  v_suppressed boolean := false;
 begin
   if p_provider_event_id is null
      or char_length(p_provider_event_id) not between 1 and 255
@@ -363,10 +366,10 @@ begin
   return jsonb_build_object(
     'status', 'recorded',
     'bound', v_delivery_ledger_id is not null,
-    'suppressed', false
+    'suppressed', v_suppressed
   );
 end;
-$$;
+$;
 revoke all privileges
 on function public.record_resend_provider_event(text,text,text,text,text,timestamptz)
 from public, anon, authenticated, service_role;
