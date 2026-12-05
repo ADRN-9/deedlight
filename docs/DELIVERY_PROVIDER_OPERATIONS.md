@@ -27,7 +27,7 @@ if (error || data !== false) {
 }
 ```
 
-Read back the state through the worker's restricted `delivery_is_enabled()` path and verify the audit event records the administrator, state, and reason. Do not update the control table directly. If the database is unavailable, the server-side environment switch remains the independent stop mechanism, but changing that setting may require a Worker configuration rollout.
+Read back the state through the worker's restricted `delivery_is_enabled()` path. An authenticated administrator can inspect the actor, state and reason through `get_delivery_switch_audit(limit)`; direct table access remains revoked. Do not update the control table directly. If the database is unavailable, the server-side environment switch remains the independent stop mechanism, but changing that setting may require a Worker configuration rollout.
 
 The worker checks the durable flag before each job and again immediately before the external request. A request that has already passed the final check and entered the provider network cannot be recalled. The flag prevents subsequent sends; it is not a distributed transaction with the email provider.
 
