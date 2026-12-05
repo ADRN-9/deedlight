@@ -20,6 +20,7 @@ $invitation_fixture$;
 \ir ../supabase/migrations/202612040023_atomic_delivery_transport_authorization.sql
 \ir ../supabase/migrations/202612050024_resend_provider_event_suppression.sql
 \ir ../supabase/migrations/202612050025_delivery_global_kill_switch.sql
+\ir ../supabase/migrations/202612050026_delivery_claim_lease_clock.sql
 
 do $initial_transport_test$
 begin
