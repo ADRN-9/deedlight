@@ -147,7 +147,7 @@ export function parseResendProviderEvent(
 
   let bounceClass: "hard" | "soft" | null = null;
   if (parsed.type === "email.bounced") {
-    if (!isRecord(data.bounce) || !isRecord(data.bounce)) {
+    if (!isRecord(data.bounce)) {
       throw new Error("Bounce classification is missing.");
     }
     const bounceType = data.bounce.type;
