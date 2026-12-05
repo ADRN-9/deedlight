@@ -2,6 +2,15 @@
 
 do $provider_event_privileges$
 begin
+  if not exists (
+    select 1 from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public'
+      and c.relname = 'delivery_recipient_soft_bounce_cooldowns'
+      and c.relrowsecurity
+  ) then
+    raise exception 'Soft-bounce cooldown state must have row-level security enabled.';
+  end if;
   if has_function_privilege(
        'anon',
        'public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)',
@@ -17,7 +26,8 @@ begin
      or has_table_privilege('anon', 'public.delivery_recipient_suppressions', 'SELECT')
      or has_table_privilege('authenticated', 'public.delivery_recipient_suppressions', 'SELECT')
      or has_table_privilege('anon', 'public.delivery_recipient_soft_bounce_cooldowns', 'SELECT')
-     or has_table_privilege('authenticated', 'public.delivery_recipient_soft_bounce_cooldowns', 'SELECT') then
+     or has_table_privilege('authenticated', 'public.delivery_recipient_soft_bounce_cooldowns', 'SELECT')
+     or has_table_privilege('service_role', 'public.delivery_recipient_soft_bounce_cooldowns', 'SELECT') then
     raise exception 'Browser roles must not access provider event or suppression data.';
   end if;
 
