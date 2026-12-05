@@ -84,6 +84,44 @@ grant execute
 on function public.set_delivery_enabled(boolean, text)
 to authenticated;
 
+create function public.get_delivery_switch_audit(p_limit integer default 20)
+returns table (
+  id uuid,
+  actor_user_id uuid,
+  enabled boolean,
+  reason text,
+  created_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $
+begin
+  if auth.uid() is null or not public.is_admin() then
+    raise exception 'Database-backed admin access is required.'
+      using errcode = '42501';
+  end if;
+
+  if p_limit is null or p_limit < 1 or p_limit > 100 then
+    raise exception 'Audit limit must be between 1 and 100.'
+      using errcode = '22023';
+  end if;
+
+  return query
+  select e.id, e.actor_user_id, e.enabled, e.reason, e.created_at
+  from public.delivery_runtime_control_events e
+  order by e.created_at desc, e.id desc
+  limit p_limit;
+end;
+$;
+
+revoke all privileges
+on function public.get_delivery_switch_audit(integer)
+from public, anon, service_role;
+grant execute
+on function public.get_delivery_switch_audit(integer)
+to authenticated;
+
 create function public.delivery_is_enabled()
 returns boolean
 language sql
