@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+const migration = read("supabase/migrations/202612050025_delivery_global_kill_switch.sql");
+const runtime = read("lib/delivery/supabase-runtime.ts");
+const scheduler = read("lib/delivery/scheduler.ts");
+const processor = read("lib/delivery/run-delivery.ts");
+const types = read("lib/delivery/types.ts");
+const unitTests = read("scripts/test-delivery-transport.mjs");
+const databaseTests = read("scripts/test-delivery-global-kill-switch.sql");
+const concurrency = read("scripts/test-atomic-delivery-transport-concurrency.sh");
+const workflow = read(".github/workflows/pr-validation.yml");
+
+const expect = (condition, message) => assert.ok(condition, message);
+
+expect(migration.includes("create table public.delivery_runtime_control"), "a durable global control row is required");
+expect(migration.includes("alter table public.delivery_runtime_control enable row level security"), "global control must have RLS enabled");
+expect(migration.includes("from public, anon, authenticated, service_role"), "application roles must not read or mutate the control table directly");
+expect(migration.includes("create function public.delivery_is_enabled()"), "runtime must have a narrow kill-switch read RPC");
+expect(migration.includes("to service_role"), "kill-switch RPCs must be service-role only");
+expect(migration.includes("create function public.release_delivery_claim"), "paused claims must be safely released");
+expect(migration.includes("attempt_count = greatest(attempt_count - 1, 0)"), "pausing before provider invocation must not consume retry budget");
+expect(migration.includes("transport_started_previously"), "transport marker provenance must be returned to the worker");
+expect(migration.indexOf("if not public.delivery_is_enabled()") < migration.indexOf("transport_started_at = v_started_at"), "the database kill switch must be checked before transport is marked started");
+
+expect(runtime.includes('rpc("delivery_is_enabled")'), "worker must read the durable global switch");
+expect(runtime.includes('rpc("release_delivery_claim")'), "worker must release claims paused before provider invocation");
+expect(runtime.includes("typeof data !== \"boolean\""), "database control responses must fail closed when malformed");
+expect(runtime.includes("return data;"), "retry RPC false must be preserved rather than converted to an exception");
+expect(types.includes("Promise<boolean>"), "retry gateway must preserve terminal-exhaustion status");
+expect(processor.includes("await isEnabled()"), "processor must recheck the global switch");
+expect(processor.includes("gateway.releaseClaim(job, !transportStart.transportStartedPreviously)"), "pre-send pause must preserve only prior idempotency markers");
+expect(processor.includes("return requeued ? \"retried\" : \"failed\""), "SQL retry false must count as terminal failure");
+expect(scheduler.includes("await runtime.isDeliveryEnabled()"), "scheduler must check the durable switch before enqueuing");
+expect(scheduler.includes("processClaimedDeliveryBatch"), "scheduler must use the guarded per-job batch processor");
+
+expect(unitTests.includes("retry exhaustion is reported as failed"), "unit tests must cover SQL false retry exhaustion");
+expect(unitTests.includes("mid-batch kill switch disablement"), "unit tests must prove later batch items are not sent after disablement");
+expect(databaseTests.includes("attempt_count=0"), "database tests must prove paused claims do not consume retry budget");
+expect(databaseTests.includes("transport_started_previously"), "database tests must prove marker provenance");
+expect(concurrency.includes("wait_event='PgSleep'"), "two-session tests must detect the nested transport barrier reliably");
+expect(workflow.includes("node scripts/verify-delivery-global-kill-switch.mjs"), "hosted CI must run kill-switch security assertions");
+expect(workflow.includes("test-delivery-global-kill-switch.sql"), "hosted CI must run disposable kill-switch database behavior");
+
+console.log("Delivery global kill-switch security assertions: PASS");
