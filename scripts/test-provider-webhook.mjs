@@ -3,9 +3,12 @@ import test from "node:test";
 import { webcrypto } from "node:crypto";
 
 import {
-  parseResendProviderEvent,
+  parseResendProviderEvent as parseProviderEvent,
   verifyResendWebhookSignature,
 } from "../lib/delivery/resend-webhook.ts";
+
+const parseResendProviderEvent = (eventId, body) =>
+  parseProviderEvent(eventId, body, "Deedlight <hello@example.test>");
 
 if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
@@ -42,6 +45,7 @@ function payload(type, data = {}) {
     created_at: "2026-12-05T08:00:00.000Z",
     data: {
       email_id: "re_123456789",
+      from: "Deedlight <hello@example.test>",
       to: ["member@example.test"],
       ...data,
     },
