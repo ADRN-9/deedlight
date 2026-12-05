@@ -80,12 +80,26 @@ update auth.users
 set email = 'provider-complaint-address-changed@example.test'
 where id = '00000000-0000-0000-0000-000000000008';
 
-update public.newsletter_preferences
-set weekly_enabled = true,
-    consented_at = coalesce(consented_at, clock_timestamp()),
-    unsubscribed_at = null,
-    consent_source = coalesce(consent_source, 'settings')
-where user_id = '00000000-0000-0000-0000-000000000001';
+update auth.users
+set email = 'one@example.test',
+    email_confirmed_at = coalesce(email_confirmed_at, clock_timestamp())
+where id = '00000000-0000-0000-0000-000000000001';
+
+insert into public.newsletter_preferences (
+  user_id, weekly_enabled, consented_at, unsubscribed_at, consent_source
+)
+values (
+  '00000000-0000-0000-0000-000000000001',
+  true,
+  clock_timestamp(),
+  null,
+  'settings'
+)
+on conflict (user_id) do update set
+  weekly_enabled = true,
+  consented_at = coalesce(public.newsletter_preferences.consented_at, clock_timestamp()),
+  unsubscribed_at = null,
+  consent_source = coalesce(public.newsletter_preferences.consent_source, 'settings');
 
 insert into public.weekly_goodness_features (week_start)
 values (date_trunc('week', timezone('UTC', clock_timestamp()))::date)
