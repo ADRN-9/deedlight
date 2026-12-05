@@ -582,3 +582,16 @@ test("a mid-batch kill switch disablement releases remaining claims and stops se
   assert.equal(summary.processingErrors, 0);
   assert(events.includes("release:false"));
 });
+
+
+test("Supabase runtime reads the durable global kill switch and fails closed on errors", async () => {
+  const disabled = new SupabaseDeliveryRuntime({
+    async rpc() { return { data: false, error: null }; },
+  } as never);
+  assert.equal(await disabled.isDeliveryEnabled(), false);
+
+  const unavailable = new SupabaseDeliveryRuntime({
+    async rpc() { return { data: true, error: { message: "database unavailable" } }; },
+  } as never);
+  await assert.rejects(unavailable.isDeliveryEnabled(), /read delivery kill switch/);
+});
