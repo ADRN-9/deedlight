@@ -11,8 +11,8 @@ const workflow = read(".github/workflows/pr-validation.yml");
 
 const expect = (condition, message) => assert.ok(condition, message);
 
-const verifyIndex = route.indexOf("verifyResendWebhookSignature");
-const parseIndex = route.indexOf("parseResendProviderEvent");
+const verifyIndex = route.indexOf("const verified = await verifyResendWebhookSignature");
+const parseIndex = route.indexOf("event = parseResendProviderEvent");
 expect(verifyIndex >= 0 && parseIndex > verifyIndex, "raw provider payload must be signature-verified before event parsing");
 expect(route.includes("request.body.getReader()"), "webhook request bodies must be streamed with a strict size bound");
 expect(!route.includes("request.json()"), "signature verification must use the exact raw request body");
