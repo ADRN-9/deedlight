@@ -80,7 +80,6 @@ insert into public.weekly_goodness_features (week_start)
 values (date_trunc('week', timezone('UTC', clock_timestamp()))::date)
 on conflict (week_start) do nothing;
 
-set role service_role;
 do $provider_event_behavior$
 declare
   v_result jsonb;
