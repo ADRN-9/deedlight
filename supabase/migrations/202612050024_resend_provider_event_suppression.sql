@@ -61,13 +61,198 @@ create table public.delivery_recipient_suppressions (
   )
 );
 
+create table public.delivery_recipient_soft_bounce_cooldowns (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  soft_bounce_count integer not null check (soft_bounce_count >= 3),
+  window_started_at timestamptz not null,
+  last_bounce_at timestamptz not null,
+  cooldown_until timestamptz not null,
+  constraint delivery_soft_bounce_window_check check (last_bounce_at >= window_started_at),
+  constraint delivery_soft_bounce_cooldown_check check (cooldown_until > last_bounce_at)
+);
+
+alter table public.delivery_provider_events
+  add column delivery_ledger_id uuid references public.delivery_ledger(id) on delete set null;
+
+create unique index delivery_ledger_provider_result_id_unique
+  on public.delivery_ledger (provider_result_id)
+  where provider_result_id is not null;
+
+create index delivery_provider_events_pending_email_id_idx
+  on public.delivery_provider_events (provider_email_id)
+  where delivery_ledger_id is null;
+
 alter table public.delivery_provider_events enable row level security;
 alter table public.delivery_recipient_suppressions enable row level security;
+alter table public.delivery_recipient_soft_bounce_cooldowns enable row level security;
 
 revoke all privileges on table public.delivery_provider_events
 from public, anon, authenticated, service_role;
 revoke all privileges on table public.delivery_recipient_suppressions
 from public, anon, authenticated, service_role;
+revoke all privileges on table public.delivery_recipient_soft_bounce_cooldowns
+from public, anon, authenticated, service_role;
+
+create function public.apply_resend_provider_event_effects(p_event_id uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $
+declare
+  v_event public.delivery_provider_events%rowtype;
+  v_user_id uuid;
+  v_reason text;
+  v_soft_count integer;
+  v_window_start timestamptz;
+  v_now timestamptz;
+begin
+  select e.* into v_event
+  from public.delivery_provider_events e
+  where e.id = p_event_id
+  for update;
+
+  if not found or v_event.delivery_ledger_id is null then
+    return false;
+  end if;
+
+  select dl.user_id into v_user_id
+  from public.delivery_ledger dl
+  where dl.id = v_event.delivery_ledger_id
+    and dl.provider_result_id = v_event.provider_email_id;
+
+  if not found or v_user_id is null then
+    return false;
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended(v_user_id::text, 0));
+  v_now := clock_timestamp();
+
+  update public.delivery_provider_events
+  set recipient_user_id = v_user_id
+  where id = p_event_id
+    and recipient_user_id is distinct from v_user_id;
+
+  v_reason := case
+    when v_event.event_type = 'email.bounced' and v_event.bounce_class = 'hard'
+      then 'hard_bounce'
+    when v_event.event_type = 'email.complained'
+      then 'complaint'
+    when v_event.event_type = 'email.suppressed'
+      then 'provider_suppression'
+    else null
+  end;
+
+  if v_reason is not null then
+    insert into public.delivery_recipient_suppressions (
+      user_id, reason, source_event_id, first_suppressed_at, last_suppressed_at
+    )
+    values (v_user_id, v_reason, p_event_id, v_event.occurred_at, v_event.occurred_at)
+    on conflict (user_id)
+    do update set
+      reason = case
+        when excluded.last_suppressed_at >= public.delivery_recipient_suppressions.last_suppressed_at
+          then excluded.reason
+        else public.delivery_recipient_suppressions.reason
+      end,
+      source_event_id = case
+        when excluded.last_suppressed_at >= public.delivery_recipient_suppressions.last_suppressed_at
+          then excluded.source_event_id
+        else public.delivery_recipient_suppressions.source_event_id
+      end,
+      first_suppressed_at = least(
+        public.delivery_recipient_suppressions.first_suppressed_at,
+        excluded.first_suppressed_at
+      ),
+      last_suppressed_at = greatest(
+        public.delivery_recipient_suppressions.last_suppressed_at,
+        excluded.last_suppressed_at
+      );
+    return true;
+  end if;
+
+  if v_event.event_type = 'email.bounced' and v_event.bounce_class = 'soft' then
+    select count(*)::integer, min(e.occurred_at)
+    into v_soft_count, v_window_start
+    from public.delivery_provider_events e
+    where e.recipient_user_id = v_user_id
+      and e.event_type = 'email.bounced'
+      and e.bounce_class = 'soft'
+      and e.occurred_at >= v_now - interval '7 days'
+      and e.occurred_at <= v_now;
+
+    if v_soft_count >= 3 then
+      insert into public.delivery_recipient_soft_bounce_cooldowns (
+        user_id, soft_bounce_count, window_started_at, last_bounce_at, cooldown_until
+      )
+      values (
+        v_user_id, v_soft_count, coalesce(v_window_start, v_now),
+        v_event.occurred_at, v_now + interval '24 hours'
+      )
+      on conflict (user_id)
+      do update set
+        soft_bounce_count = excluded.soft_bounce_count,
+        window_started_at = excluded.window_started_at,
+        last_bounce_at = greatest(
+          public.delivery_recipient_soft_bounce_cooldowns.last_bounce_at,
+          excluded.last_bounce_at
+        ),
+        cooldown_until = greatest(
+          public.delivery_recipient_soft_bounce_cooldowns.cooldown_until,
+          excluded.cooldown_until
+        );
+      return true;
+    end if;
+  end if;
+
+  return false;
+end;
+$;
+
+revoke all privileges
+on function public.apply_resend_provider_event_effects(uuid)
+from public, anon, authenticated, service_role;
+
+create function public.bind_pending_resend_provider_events()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $
+declare
+  v_event_id uuid;
+begin
+  if new.provider_result_id is null
+     or new.provider_result_id is not distinct from old.provider_result_id then
+    return new;
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended('resend-email:' || new.provider_result_id, 0));
+
+  for v_event_id in
+    update public.delivery_provider_events
+    set delivery_ledger_id = new.id,
+        recipient_user_id = new.user_id
+    where provider_email_id = new.provider_result_id
+      and delivery_ledger_id is null
+    returning id
+  loop
+    v_suppressed := public.apply_resend_provider_event_effects(v_event_id);
+  end loop;
+
+  return new;
+end;
+$;
+
+revoke all privileges
+on function public.bind_pending_resend_provider_events()
+from public, anon, authenticated, service_role;
+
+create trigger delivery_ledger_bind_pending_resend_events
+after update of provider_result_id on public.delivery_ledger
+for each row
+when (new.provider_result_id is not null and new.provider_result_id is distinct from old.provider_result_id)
+execute function public.bind_pending_resend_provider_events();
 
 create function public.record_resend_provider_event(
   p_provider_event_id text,
@@ -84,11 +269,12 @@ set search_path = public, auth, pg_temp
 as $$
 declare
   v_event_id uuid;
+  v_delivery_ledger_id uuid;
   v_user_id uuid;
   v_email text := lower(btrim(coalesce(p_recipient_email, '')));
   v_existing public.delivery_provider_events%rowtype;
   v_inserted boolean := false;
-  v_reason text;
+  v_suppressed boolean := false;
 begin
   if p_provider_event_id is null
      or char_length(p_provider_event_id) not between 1 and 255
@@ -115,13 +301,15 @@ begin
     raise exception 'Provider bounce classification is invalid.' using errcode = '22023';
   end if;
 
-  select u.id
-  into v_user_id
-  from auth.users u
-  where lower(btrim(u.email)) = v_email;
+  -- Serialize lookup and persistence with the ledger's provider-result trigger.
+  -- A pre-persistence event remains unbound until mark_delivery_sent records its ID.
+  perform pg_advisory_xact_lock(hashtextextended('resend-email:' || p_provider_email_id, 0));
 
-  -- This advisory lock is shared with begin_delivery_transport. It serializes
-  -- suppression commits against the final send-authorization linearization point.
+  select dl.id, dl.user_id
+  into v_delivery_ledger_id, v_user_id
+  from public.delivery_ledger dl
+  where dl.provider_result_id = p_provider_email_id;
+
   if v_user_id is not null then
     perform pg_advisory_xact_lock(hashtextextended(v_user_id::text, 0));
   end if;
@@ -130,6 +318,7 @@ begin
     provider_event_id,
     event_type,
     provider_email_id,
+    delivery_ledger_id,
     recipient_user_id,
     bounce_class,
     occurred_at
@@ -138,6 +327,7 @@ begin
     p_provider_event_id,
     p_event_type,
     p_provider_email_id,
+    v_delivery_ledger_id,
     v_user_id,
     p_bounce_class,
     p_occurred_at
@@ -156,69 +346,30 @@ begin
        or v_existing.event_type is distinct from p_event_type
        or v_existing.provider_email_id is distinct from p_provider_email_id
        or v_existing.bounce_class is distinct from p_bounce_class
-       or v_existing.recipient_user_id is distinct from v_user_id
+       or v_existing.delivery_ledger_id is distinct from v_delivery_ledger_id
        or v_existing.occurred_at is distinct from p_occurred_at then
       raise exception 'Provider event ID was reused with different content.'
         using errcode = '22000';
     end if;
 
-    return jsonb_build_object('status', 'duplicate', 'suppressed', false);
+    return jsonb_build_object(
+      'status', 'duplicate',
+      'bound', v_existing.delivery_ledger_id is not null,
+      'suppressed', false
+    );
   end if;
 
-  v_reason := case
-    when p_event_type = 'email.bounced' and p_bounce_class = 'hard'
-      then 'hard_bounce'
-    when p_event_type = 'email.complained'
-      then 'complaint'
-    when p_event_type = 'email.suppressed'
-      then 'provider_suppression'
-    else null
-  end;
-
-  if v_user_id is not null and v_reason is not null then
-    insert into public.delivery_recipient_suppressions (
-      user_id,
-      reason,
-      source_event_id,
-      first_suppressed_at,
-      last_suppressed_at
-    )
-    values (
-      v_user_id,
-      v_reason,
-      v_event_id,
-      p_occurred_at,
-      p_occurred_at
-    )
-    on conflict (user_id)
-    do update set
-      reason = case
-        when excluded.last_suppressed_at >= public.delivery_recipient_suppressions.last_suppressed_at
-          then excluded.reason
-        else public.delivery_recipient_suppressions.reason
-      end,
-      source_event_id = case
-        when excluded.last_suppressed_at >= public.delivery_recipient_suppressions.last_suppressed_at
-          then excluded.source_event_id
-        else public.delivery_recipient_suppressions.source_event_id
-      end,
-      first_suppressed_at = least(
-        public.delivery_recipient_suppressions.first_suppressed_at,
-        excluded.first_suppressed_at
-      ),
-      last_suppressed_at = greatest(
-        public.delivery_recipient_suppressions.last_suppressed_at,
-        excluded.last_suppressed_at
-      );
+  if v_event_id is not null and v_delivery_ledger_id is not null then
+    perform public.apply_resend_provider_event_effects(v_event_id);
   end if;
 
   return jsonb_build_object(
     'status', 'recorded',
-    'suppressed', v_user_id is not null and v_reason is not null
+    'bound', v_delivery_ledger_id is not null,
+    'suppressed', v_suppressed
   );
 end;
-$$;
-
+$;
 revoke all privileges
 on function public.record_resend_provider_event(text,text,text,text,text,timestamptz)
 from public, anon, authenticated, service_role;
@@ -251,6 +402,7 @@ declare
   v_job public.delivery_ledger%rowtype;
   v_authorized boolean := false;
   v_recipient_suppressed boolean := false;
+  v_soft_bounce_cooldown boolean := false;
   v_now timestamptz;
   v_started_at timestamptz;
   v_recipient_email text;
@@ -338,6 +490,13 @@ begin
     where s.user_id = v_user_id
   ) into v_recipient_suppressed;
 
+  select exists (
+    select 1
+    from public.delivery_recipient_soft_bounce_cooldowns c
+    where c.user_id = v_user_id
+      and c.cooldown_until > clock_timestamp()
+  ) into v_soft_bounce_cooldown;
+
   if v_kind = 'daily_reminder' then
     v_authorized :=
       v_has_daily
@@ -373,7 +532,9 @@ begin
       );
   end if;
 
-  v_authorized := v_authorized and not v_recipient_suppressed;
+  v_authorized := v_authorized
+    and not v_recipient_suppressed
+    and not v_soft_bounce_cooldown;
 
   v_now := clock_timestamp();
   if v_job.claim_expires_at <= v_now then
@@ -390,6 +551,7 @@ begin
       next_attempt_at = null,
       error_code = case
         when v_recipient_suppressed then 'provider_recipient_suppressed'
+        when v_soft_bounce_cooldown then 'provider_soft_bounce_cooldown'
         else 'authorization_revoked'
       end,
       updated_at = v_now
