@@ -65,6 +65,9 @@ jobs:
       - name: Gentle delivery transport security assertions
         run: node scripts/verify-gentle-delivery-transport.mjs
 
+      - name: Provider webhook security assertions
+        run: node scripts/verify-provider-webhook.mjs
+
       - name: Auth pgcrypto schema-qualification assertions
         run: node scripts/verify-auth-pgcrypto-schema-qualification.mjs
 
