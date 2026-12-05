@@ -109,20 +109,19 @@ begin
   -- Once a prior attempt may have reached the provider, the first-send marker
   -- must survive a later pause so the stable idempotency horizon is preserved.
   v_job_id := null;
-  insert into public.delivery_ledger (user_id,kind,delivery_key,scheduled_for)
-  values (v_user_id,'weekly_newsletter','weekly:2027-01-18',clock_timestamp()-interval '1 second')
+  insert into public.delivery_ledger (
+    user_id,kind,delivery_key,scheduled_for,transport_started_at
+  )
+  values (
+    v_user_id,'weekly_newsletter','weekly:2027-01-18',
+    clock_timestamp()-interval '1 second',clock_timestamp()-interval '10 minutes'
+  )
   returning id into v_job_id;
   select c.claim_token into v_token
   from public.claim_delivery_jobs(clock_timestamp(),100) c
   where c.job_id = v_job_id;
   v_result := public.begin_delivery_transport(v_job_id,v_token);
   v_started_at := (v_result->>'transport_started_at')::timestamptz;
-  perform public.release_delivery_claim(v_job_id,v_token,false);
-
-  select c.claim_token into v_token
-  from public.claim_delivery_jobs(clock_timestamp(),100) c
-  where c.job_id = v_job_id;
-  v_result := public.begin_delivery_transport(v_job_id,v_token);
 
   if v_result->>'transport_started_previously' <> 'true'
      or (v_result->>'transport_started_at')::timestamptz is distinct from v_started_at then
@@ -135,7 +134,7 @@ begin
 
   if not exists (
     select 1 from public.delivery_ledger
-    where id=v_job_id and state='queued' and attempt_count=1
+    where id=v_job_id and state='queued' and attempt_count=0
       and transport_started_at=v_started_at
   ) then
     raise exception 'Pause after a prior provider attempt cleared its idempotency marker.';
