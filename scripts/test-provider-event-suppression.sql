@@ -61,6 +61,7 @@ values
   ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-1','2000-01-04T00:00:00Z','re-soft-001'),
   ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-2','2000-01-05T00:00:00Z','re-soft-002'),
   ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-3','2000-01-06T00:00:00Z','re-soft-003'),
+  ('00000000-0000-0000-0000-000000000001','weekly_newsletter','weekly:soft-bounce-4','2000-01-09T00:00:00Z','re-soft-004'),
   ('00000000-0000-0000-0000-000000000006','weekly_newsletter','weekly:delivered-after-hard','2000-01-07T00:00:00Z','re-delivered-after-hard-001'),
   ('00000000-0000-0000-0000-000000000007','weekly_newsletter','weekly:rollback','2000-01-08T00:00:00Z','re-rollback-001');
 
@@ -235,6 +236,25 @@ begin
     raise exception 'Three soft bounces within seven days did not create a 24-hour cooldown.';
   end if;
 
+  select cooldown_until into v_cooldown_before
+  from public.delivery_recipient_soft_bounce_cooldowns
+  where user_id = '00000000-0000-0000-0000-000000000001';
+
+  perform pg_sleep(0.01);
+  v_result := public.record_resend_provider_event(
+    'evt-soft-bounce-004','email.bounced','re-soft-004',
+    'one@example.test','soft',v_occurred_at
+  );
+  if v_result->>'suppressed' <> 'true'
+     or not exists (
+       select 1 from public.delivery_recipient_soft_bounce_cooldowns
+       where user_id = '00000000-0000-0000-0000-000000000001'
+         and soft_bounce_count >= 4
+         and cooldown_until > v_cooldown_before
+     ) then
+    raise exception 'An additional soft bounce did not extend the 24-hour cooldown.';
+  end if;
+
   insert into public.delivery_ledger (user_id, kind, delivery_key, scheduled_for)
   values (
     '00000000-0000-0000-0000-000000000001',
@@ -259,6 +279,30 @@ begin
          and error_code = 'provider_soft_bounce_cooldown'
      ) then
     raise exception 'Active soft-bounce cooldown did not block the next delivery: %.', v_transport_result;
+  end if;
+
+  update public.delivery_recipient_soft_bounce_cooldowns
+  set cooldown_until = clock_timestamp() - interval '1 second'
+  where user_id = '00000000-0000-0000-0000-000000000001';
+
+  update public.delivery_ledger
+  set state = 'queued',
+      claim_token = null,
+      claim_expires_at = null,
+      next_attempt_at = null,
+      attempt_count = 0,
+      cancelled_at = null,
+      error_code = null,
+      updated_at = clock_timestamp()
+  where id = v_job_id;
+
+  select c.claim_token into v_token
+  from public.claim_delivery_jobs(clock_timestamp() + interval '2 minutes', 100) c
+  where c.job_id = v_job_id;
+
+  v_transport_result := public.begin_delivery_transport(v_job_id, v_token);
+  if v_transport_result->>'outcome' <> 'started' then
+    raise exception 'Expired soft-bounce cooldown did not release delivery: %.', v_transport_result;
   end if;
 
   -- Complaint and provider-level suppression permanently stop future sends.
