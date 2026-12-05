@@ -265,7 +265,7 @@ begin
   perform pg_sleep(0.01);
   v_result := public.record_resend_provider_event(
     'evt-soft-bounce-004','email.bounced','re-soft-004',
-    'one@example.test','soft',v_occurred_at
+    'one@example.test','soft',v_occurred_at - interval '1 minute'
   );
   if v_result->>'suppressed' <> 'true'
      or not exists (
