@@ -206,3 +206,16 @@ test("Resend webhook verifies original raw bytes without decode/re-encode normal
     nowSeconds,
   }), true);
 });
+
+test("provider events from another sender are ignored and missing sender identity is rejected", () => {
+  const unrelated = parseResendProviderEvent("evt_other_sender", payload("email.complained", {
+    from: "Other Product <other@example.test>",
+  }));
+  assert.equal(unrelated, null);
+  const missing = JSON.stringify({
+    type: "email.complained",
+    created_at: "2026-12-05T08:00:00.000Z",
+    data: { email_id: "re_123", to: ["member@example.test"] },
+  });
+  assert.throws(() => parseResendProviderEvent("evt_missing_sender", missing));
+});
