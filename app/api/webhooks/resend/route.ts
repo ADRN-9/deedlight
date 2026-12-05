@@ -23,6 +23,7 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   let payload: string;
+  let rawPayload: Uint8Array;
   try {
     if (!request.body) {
       return Response.json({ error: "Request body is required." }, { status: 400 });
@@ -46,6 +47,7 @@ export async function POST(request: Request): Promise<Response> {
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
+    rawPayload = bytes;
     payload = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     return Response.json({ error: "Invalid request body." }, { status: 400 });
@@ -55,7 +57,7 @@ export async function POST(request: Request): Promise<Response> {
   const timestamp = request.headers.get("svix-timestamp");
   const signature = request.headers.get("svix-signature");
   const verified = await verifyResendWebhookSignature({
-    payload,
+    payload: rawPayload,
     webhookSecret,
     id: eventId,
     timestamp,
