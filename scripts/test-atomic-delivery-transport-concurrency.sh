@@ -71,7 +71,7 @@ release_barrier() {
 wait_for_activity() {
   local app_name="$1" fragment="$2" mode="$3" count
   for _ in $(seq 1 1000); do
-    count="$(run_sql -c "select count(*) from pg_stat_activity where application_name='$app_name' and query like '%$fragment%' and (('$mode'='active' and state='active') or ('$mode'='lock' and wait_event_type='Lock'))")"
+    count="$(run_sql -c "select count(*) from pg_stat_activity where application_name='$app_name' and query like '%$fragment%' and (('$mode'='active' and state='active') or ('$mode'='lock' and wait_event_type='Lock') or ('$mode'='sleep' and state='active' and wait_event='PgSleep'))")"
     if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then return 0; fi
     sleep 0.05
   done
