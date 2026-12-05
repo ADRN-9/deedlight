@@ -47,11 +47,11 @@ begin
   -- A switch already off at the atomic authorization boundary releases the
   -- claim without consuming an attempt or starting the idempotency horizon.
   insert into public.delivery_ledger (user_id,kind,delivery_key,scheduled_for)
-  values (v_user_id,'weekly_newsletter','weekly:2027-01-04',clock_timestamp()-interval '1 second')
+  values (v_user_id,'weekly_newsletter','weekly:2027-01-04','2000-01-01T00:00:00Z'::timestamptz)
   returning id into v_job_id;
 
   select c.claim_token into v_token
-  from public.claim_delivery_jobs(clock_timestamp(),100) c
+  from public.claim_delivery_jobs(clock_timestamp(),1) c
   where c.job_id = v_job_id;
 
   if v_token is null then raise exception 'Could not claim pre-disabled fixture.'; end if;
@@ -77,11 +77,11 @@ begin
   -- If the switch changes after atomic authorization but before the provider
   -- call, the worker can release the claim and clear a newly-created marker.
   insert into public.delivery_ledger (user_id,kind,delivery_key,scheduled_for)
-  values (v_user_id,'weekly_newsletter','weekly:2027-01-11',clock_timestamp()-interval '1 second')
+  values (v_user_id,'weekly_newsletter','weekly:2027-01-11','2000-01-01T00:00:00Z'::timestamptz)
   returning id into v_job_id;
 
   select c.claim_token into v_token
-  from public.claim_delivery_jobs(clock_timestamp(),100) c
+  from public.claim_delivery_jobs(clock_timestamp(),1) c
   where c.job_id = v_job_id;
 
   v_result := public.begin_delivery_transport(v_job_id,v_token);
@@ -114,11 +114,11 @@ begin
   )
   values (
     v_user_id,'weekly_newsletter','weekly:2027-01-18',
-    clock_timestamp()-interval '1 second',clock_timestamp()-interval '10 minutes'
+    '2000-01-01T00:00:00Z'::timestamptz,clock_timestamp()-interval '10 minutes'
   )
   returning id into v_job_id;
   select c.claim_token into v_token
-  from public.claim_delivery_jobs(clock_timestamp(),100) c
+  from public.claim_delivery_jobs(clock_timestamp(),1) c
   where c.job_id = v_job_id;
   v_result := public.begin_delivery_transport(v_job_id,v_token);
   v_started_at := (v_result->>'transport_started_at')::timestamptz;
