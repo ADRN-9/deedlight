@@ -94,6 +94,7 @@ declare
   v_job_id uuid;
   v_token uuid;
   v_transport_result jsonb;
+  v_cooldown_before timestamptz;
   v_occurred_at timestamptz := clock_timestamp();
 begin
   -- Hard bounce: permanent provider bounce suppresses that member.
