@@ -9,7 +9,18 @@
 **Known Production project reference:** xaipiovflxomcbfwtwmu  
 **Disposition:** PREPARED ONLY — no Production connection or query execution was performed; every Production migration classification remains UNKNOWN.
 
-This packet complements [PRODUCTION_MIGRATION_RECONCILIATION.md](PRODUCTION_MIGRATION_RECONCILIATION.md). That document remains the authoritative 37-file source inventory, including each exact filename, Git blob SHA, source dependency, and source-level effect. This packet supplies the owner-facing read-only SQL procedure; it does not repeat the inventory or classify Production.
+**Separate dispositions:** Production execution UNKNOWN; evidence acceptance NOT_ACCEPTED; Production release NO-GO. Collector authority, mapping approval, and externally provisioned trust roots remain missing evidence dependencies.
+
+## Audit packet revision provenance
+
+| Packet revision | Packet content blob | Source snapshot recorded by that revision | Historical inventory |
+|---|---|---|---|
+| Earlier packet | `40a4747d66d80f5509e1153939ed4c681c39a545` | `c4be798d1a4e0d6e4799085b818572038028d0bb`, tree `782ebae456df6190b0d347bb01ad917ed30220fd` | 37 files / 36 prefixes |
+| Later packet at the starting candidate | `434b191696ba147bdd075746b10665269555efb0` | Cycle 363 source HEAD `acad78981312d40993d03ec8c22240239c62a36b`, tree `6935200cefe484cfd16bba85e125966218261c79` | 39 files / 38 prefixes |
+
+The earlier packet's `c4be...` reference is the C410 documentation commit/snapshot, not the C410 implementation/source HEAD. The C410 implementation/source HEAD is `6d0e8fcc397a61bb7aaf0c1858b1147c5f81dae1`, tree `1d8cc21b2e3a51826b593fae3fca106cc829e3d7`. C421 is a separate 37-file / 36-prefix source snapshot at `c5bf9d205934e089d310fbc6677ddc5014314689`, tree `ed49efef679ae00b28f22e458256ae26671ada96`. The later Cycle 363 packet is 39/38; the H605 inventory is a separate later 40/39 snapshot at `e1b058210116a4bc0cd696f6806bc15da988d94f`, tree `35722f2d5ba80fc647042bb0c3663231900213ba`, inventory blob `4e63f31368d446e905f4f44565be73337c7188fb`. Do not substitute any of these snapshots for another.
+
+This packet complements [PRODUCTION_MIGRATION_RECONCILIATION.md](PRODUCTION_MIGRATION_RECONCILIATION.md). That document preserves the separate C410/C421, Cycle 389, C517/C525, and H605 source histories. For this Cycle 363 audit packet, use the 39-file / 38-prefix inventory at the source HEAD and tree recorded in the later-packet row above; do not reuse the earlier 37/36 C410 packet inventory or the later H605 40/39 inventory. This packet supplies the owner-facing read-only SQL procedure; it does not classify Production.
 
 ## 1. Safety boundary
 
@@ -761,7 +772,7 @@ For each query, preserve:
 
 Store the packet and outputs only in the Production owner's approved access-controlled evidence location. Do not attach raw catalog output to a public issue, public PR, chat, or broad team channel. Do not include connection strings, passwords, access tokens, service-role keys, JWT secrets, application-member rows, or private reflections. If an output unexpectedly contains member data or a secret, stop, restrict access, and follow the organization's incident/data-handling process rather than sharing it.
 
-Compare the results with the exact 37-row inventory in PRODUCTION_MIGRATION_RECONCILIATION.md at source HEAD c4be798d1a4e0d6e4799085b818572038028d0bb and tree 782ebae456df6190b0d347bb01ad917ed30220fd. The inventory has 36 unique filename version prefixes because of the two separate 007 files. For each source file/blob, map every expected table, column, constraint, index, function, trigger, view, policy, grant, extension, and schema effect to the corresponding catalog result. Record missing, additional, or differing objects individually; do not hide partial drift behind a single file-level status.
+Compare the results with the exact 39-file inventory (38 unique filename version prefixes) in the complete recursive Git tree at Cycle 363 source HEAD acad78981312d40993d03ec8c22240239c62a36b and tree 6935200cefe484cfd16bba85e125966218261c79. The earlier C410 packet snapshot (c4be798d1a4e0d6e4799085b818572038028d0bb, tree 782ebae456df6190b0d347bb01ad917ed30220fd) and C421 source snapshot (c5bf9d205934e089d310fbc6677ddc5014314689, tree ed49efef679ae00b28f22e458256ae26671ada96) each retain their separate 37-file / 36-prefix historical inventories; C410's implementation/source HEAD is 6d0e8fcc397a61bb7aaf0c1858b1147c5f81dae1 (tree 1d8cc21b2e3a51826b593fae3fca106cc829e3d7), not the c4be documentation commit. The later H605 source inventory is 40 files / 39 prefixes and is not the Cycle 363 comparison basis. For each source file/blob, map every expected table, column, constraint, index, function, trigger, view, policy, grant, extension, and schema effect to the corresponding catalog result. Record missing, additional, or differing objects individually; do not hide partial drift behind a single file-level status.
 
 For 007, map the Sprint 6 and Sprint 7 signatures separately and correlate them with preserved SQL Editor history, deployment logs, and approved change records. For 036, compare the exact policy expressions and effective ACLs, not only policy names or the presence of the migration-history version.
 
@@ -769,7 +780,7 @@ The aggregate SQL Editor bundle is not a migration execution record and is not a
 
 ## 8. Classification and stop conditions
 
-**Current state remains UNKNOWN for all 37 files and every independently identifiable Production effect.** This packet was authored from repository source and has not been run against Production. Do not update classifications based on source, disposable PostgreSQL tests, CI, or this document.
+**Current state remains UNKNOWN for all 39 files and every independently identifiable Production effect in the Cycle 363 source snapshot (39 files / 38 prefixes).** This packet was authored from repository source and has not been run against Production. Do not update classifications based on source, disposable PostgreSQL tests, CI, or this document.
 
 After the owner collects the evidence, the reconciliation owner and independent database/security reviewer must jointly assess the complete history, catalogs, audit records, and source effect matrix. Until then:
 
@@ -788,7 +799,7 @@ Stop immediately if the target reference is uncertain, transaction_read_only is 
 - Production connection or SQL execution: **not performed**.
 - Credentials, role grants, migration history, schema, scheduler, or delivery settings: **not accessed or changed**.
 - Independent security/database acceptance: **not performed**.
-- Production migration classifications: **37 UNKNOWN; Production NO-GO**.
+- Production migration classifications: **39 UNKNOWN; evidence acceptance NOT_ACCEPTED; Production NO-GO**.
 
 
 ## Cycle 342 — read-only access attempt record

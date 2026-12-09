@@ -3,10 +3,12 @@
 **Status: NOT COLLECTED / UNCLASSIFIED for every migration.** This is a source-pinned semantic ledger and evidence plan, not a claim that any migration ran in Production.
 
 - Repository: `ADRN-9/deedlight`
-- Historical C517 migration source baseline: `def0de7e33d57a05e2ee6e38e43796c24562b425`.
+- Historical C517 ledger source-baseline HEAD (ledger provenance only, not the C517 assessment HEAD): `def0de7e33d57a05e2ee6e38e43796c24562b425` (tree `fab3a409f38b5a41a4f7fc0a300425bc0cbff45b`).
+- C517 assessment HEAD: `aaefdd0c2e2e9cd533082081cc52d7bcb6a4d9af` (tree `9b6918179058d67480466f2a77df582f28efcc3a`); assessment document blob `a95871340327cd431794cccae7f4e38af2d08c2c`. This is the PR #24 assessment source and is distinct from the historical ledger baseline above.
 - Opening inventory: historical C517 snapshot, `supabase/migration-inventory.json` (blob SHA-1 `95d514a0bd97ff448c9507252eb1f5e69a507442`).
 - C517 opening count: 39 migration files; 38 unique versions; duplicate version `202607260007` (two separate SQL files). This count belongs to the historical opening snapshot and is preserved here.
 - Subsequent C525 supplement: adds Migration 039 and records inventory blob SHA-1 `4e63f31368d446e905f4f44565be73337c7188fb`, with 40 migration files and 39 unique versions. The C525 section below supplements C517; it does not rewrite C517 source fingerprints or classifications.
+- C525 report-time implementation HEAD: `a9008193f65dc7a2723de0f4fea95b14b06082fd` (tree `4271aac33fca4f99ce906d1ad44339f9f0eb29ed`); later code/report HEAD: `ba128b91a3a47ecc646983751c88bd1bf19c795f` (tree `1ac928dfcf410ae6cff24462f3b94f1890e1e4e1`). C525 report document blob: `12c2e69770475ff4fac10172ad4af55430c5cf82`. These are distinct chronology/document identities.
 - Production database evidence: none collected; no Production connection/query made.
 
 ## Evidence attribution boundary
@@ -19,7 +21,31 @@ Keep these evidence classes separate:
 4. **Execution provenance** requires an independently verifiable receipt bound to the project, source, actor, timestamp and execution identity. The current three-field migration-history projection does not provide these facts.
 5. **Production acceptance** requires the complete trusted evidence and semantic verification gates. No source commit, inventory, synthetic test, CI result or unsigned collector receipt is Production acceptance.
 
-The H605 source reference is repository-only: source commit `e1b058210116a4bc0cd696f6806bc15da988d94f`, inventory blob `4e63f31368d446e905f4f44565be73337c7188fb`. C517 and C525 remain historical source snapshots. No Production execution, signature issuance, migration-history mutation or acceptance is claimed.
+The H605 source reference is repository-only: source commit `e1b058210116a4bc0cd696f6806bc15da988d94f`, tree `35722f2d5ba80fc647042bb0c3663231900213ba`, inventory blob `4e63f31368d446e905f4f44565be73337c7188fb`, 40 migration files and 39 unique version prefixes. C517 and C525 remain historical source snapshots. No Production execution, signature issuance, migration-history mutation or acceptance is claimed.
+
+## Separate execution, acceptance, and release dispositions
+
+| Dimension | Disposition | Meaning |
+|---|---|---|
+| Production execution | **UNKNOWN** | No authoritative, project-bound execution provenance establishes which exact migration bytes ran in Production. |
+| Evidence acceptance | **NOT_ACCEPTED** | The required complete trusted evidence package and independent approvals are not available. |
+| Production release | **NO-GO** | No Production migration, history repair, deployment, or release is authorized by this ledger. |
+
+The acceptance blockers remain explicit: no accepted collector-authority attestation, no independently approved canonical migration mapping, and no externally provisioned trust-root bundle with its separately protected digest and valid signer bindings. The current analyzer requires distinct evidence-approver, mapping-approver, and collector authority claims; source commits, repository-held keys, disposable tests, or unsigned receipts cannot substitute. Production execution UNKNOWN, evidence acceptance NOT_ACCEPTED, and Production release NO-GO are separate dispositions and must never be collapsed.
+
+## Analyzer effect domains and semantic verification boundary
+
+The H605 analyzer defines exactly nine effect domains: `schema`, `privileges`, `ownership`, `routines`, `dataTransformations`, `backfills`, `dependencies`, `preconditions`, and `postconditions`. The five independently reviewable semantic domains are transformations (`dataTransformations`), backfills, dependencies, preconditions, and postconditions.
+
+The eleven `catalog_only_v1` catalog kinds are schemas, tables, sequences, columns, constraints, indexes, triggers, policies, routines, privileges, and ownership. These eleven catalog kinds are not the nine effect domains. Only `schema`, `privileges`, `ownership`, and `routines` are catalog-backed effect categories; the five semantic domains are not flattened into catalog objects.
+
+The current analyzer performs source/inventory pinning, source-range and statement-digest checks, typed structural-contract validation, canonical mapping/signature checks, and catalog/history comparison. Its category-contract validator uses limited regular-expression/lexical checks for SQL operation patterns and relation occurrences. These are source-shape checks, not PostgreSQL parsing or semantic proof. The current analyzer does not parse PostgreSQL ASTs or resolve SQL names, types, operators, routines, dependencies, or procedural behavior against a point-in-time catalog. Structural checks, regex matches, hashes, signatures, and migration-history rows do not prove SQL semantic meaning or execution.
+
+The five semantic domains remain blocked pending their own independently reviewable semantic evidence. In particular, transformations require PostgreSQL-aware semantic interpretation and independently supported resulting invariants; backfills require independent measurements bound to the exact source and execution; dependencies require resolved typed edges; preconditions and postconditions require independently captured predicate outcomes. The existing analyzer does not establish these results merely by validating a contract's shape or digest.
+
+Lexical/static SQL inspection establishes source bytes and declared structure. PostgreSQL behavior tests against disposable databases establish only the tested behavior for the isolated fixture schema, PostgreSQL version, and execution order; they are not Production execution evidence. Source review alone also cannot prove dynamic SQL, `DO` blocks, conditional DDL, existing-row transformations, trigger side effects, ownership inheritance, or effective role grants. Those limitations require line-specific semantic mapping, independent review, and suitable PostgreSQL/catalog evidence.
+
+`docs/C573_POSTGRESQL_SEMANTIC_VERIFICATION_ARCHITECTURE.md` remains a proposed architecture: implementation NOT PRESENT and Production acceptance NO-GO. Its PostgreSQL parser, semantic resolver, separate semantic-approval role, and semantic execution-evidence design are future requirements, not implemented capabilities. Do not describe C573 as delivered.
 
 ## Historical C517 per-file semantic ledger
 
@@ -315,6 +341,13 @@ The Sprint 6 file `202607260007_sprint6_daily_deedlight.sql` (blob `e0c237925500
 - 037 requires private case/evidence/history tables, RLS, immutable audit triggers, unique fingerprint and ordering indexes, and narrowly gated capture/resolution RPCs. Its SQL backfill selects only anomaly rows satisfying both provider-event joins and uses conflict suppression; the migration contains no expected row counts or completeness assertion. Historical inserted/skipped/conflicting counts and completeness remain unverified without contemporaneous execution evidence. Recipient emails, payloads and resolution notes remain private.
 - 038 requires lock-order consistency, cursor indexes, valid/ready/live index state, service_role-only provider ingestion and authenticated-admin-only paginated review RPCs. Never export row contents.
 
+## Outstanding migration-specific execution evidence
+
+- **Migration 007:** Preserve both source bodies and blob identities: Sprint 6 `202607260007_sprint6_daily_deedlight.sql` (`e0c2379255003b8c7bc85a1fab781e23051f5e47`) and Sprint 7 `202607260007_sprint7_pwa_daily_engagement.sql` (`8b051cfce05ea75b1ee7a726864e2ad760f6fe5f`). Obtain authoritative execution identity, timestamp, and ordering evidence for each body. A single shared version row cannot identify either body or prove both ran.
+- **Migration 018:** Require contemporaneous evidence that zero Offerings had `owner_removed_at IS NOT NULL` at the actual execution point, bound to the exact execution identity/time. A present-day zero count cannot prove the historical precondition.
+- **Migration 037:** Require independently measured backfill completeness against the historical provider-event/anomaly set, including bounded expected/actual aggregate counts and inserted/skipped/conflicting outcomes where recoverable. The SQL does not declare expected row counts or a completeness assertion; preserve UNKNOWN if contemporaneous evidence cannot establish completeness.
+- **All five semantic domains:** Independently review transformation semantics and resulting invariants, backfill measurements, typed dependency edges, precondition outcomes, and postcondition outcomes. Bind every observation to exact source blobs, predicate/query digests, execution identity, timestamp, and protected evidence. Do not infer these results from lexical/static inspection, mapping structure, or disposable PostgreSQL fixtures.
+
 ## Historical transformations and backfills
 
 For each migration with data writes, the reviewer must map the exact SQL statement and predicate, affected relation/columns, insert/update/delete semantics, transaction scope, conflict handling, expected aggregate count, precondition and postcondition. Explicitly review: initial counter/seed writes (001, 004, 005, 007); Daily Light/reflection normalization (007 Sprint 7, 008); profile/username normalization (009); member suspension/audit writes (011); completion/Saved Light defaults and uniqueness (012–013); newsletter preference defaults and signup triggers (016); Offering ownership/removal state (017–018); delivery ledger state normalization and retry/lease transitions (019–024, 028–031); provider event/lifecycle/suppression transitions (025–034); legacy anomaly-to-case/evidence backfill (037), whose expected/actual counts and completeness are not stated by the source and remain unverified. Current state alone does not prove historical execution predicates.
@@ -335,6 +368,9 @@ This section extends the historical C517 39-file baseline above without rewritin
 
 - Current branch inventory: `supabase/migration-inventory.json`, blob SHA-1 `4e63f31368d446e905f4f44565be73337c7188fb`.
 - Current inventory size: 40 distinct SQL files, 39 unique version prefixes; the historical duplicate 007 pair remains unchanged.
+- Report-time implementation HEAD: `a9008193f65dc7a2723de0f4fea95b14b06082fd` (tree `4271aac33fca4f99ce906d1ad44339f9f0eb29ed`).
+- Later code/report HEAD: `ba128b91a3a47ecc646983751c88bd1bf19c795f` (tree `1ac928dfcf410ae6cff24462f3b94f1890e1e4e1`).
+- C525 report document blob: `12c2e69770475ff4fac10172ad4af55430c5cf82`; it is a document identity, not either implementation HEAD.
 - New source: `supabase/migrations/202611260039_delivery_kind_scoped_claims.sql`.
 - Source blob SHA-1: `39eba637aa9f93fa77855f82f3fcc27b580b25da`; 6,177 bytes.
 - Semantics: introduces service-role invoker RPCs for Daily `daily_reminder` and Weekly `weekly_newsletter` claims. Each uses literal kind predicates in lease-expiry cleanup, candidate selection and final row update; the old unrestricted claim RPC is revoked from application roles.

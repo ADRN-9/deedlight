@@ -21,6 +21,38 @@ The following source identity is the current H605 implementation reference used 
 
 The Cycle 389, C421 and earlier inventories below are historical snapshots. Their then-current counts, fingerprints and classifications are retained in their original revision context and must not be read as the H605 inventory. C525 separately records the Migration 039 source delta. Source inspection, a repository commit, a signature, an execution receipt and Production acceptance are distinct evidence classes. This reference establishes only source identity and repository content. No Production query, migration execution, signature issuance, migration-history mutation or Production acceptance is claimed.
 
+## Historical source and document provenance
+
+A source/implementation HEAD, a documentation commit, a report-time implementation HEAD, a later code/report HEAD, and a document blob are different evidence identities. Preserve them separately:
+
+| Historical record | Source/implementation HEAD | Tree | Separate document/report identity | Inventory at that snapshot |
+|---|---|---|---|---|
+| C410 | `6d0e8fcc397a61bb7aaf0c1858b1147c5f81dae1` | `1d8cc21b2e3a51826b593fae3fca106cc829e3d7` | C410 documentation commit `c4be798d1a4e0d6e4799085b818572038028d0bb` (tree `782ebae456df6190b0d347bb01ad917ed30220fd`); this is not the C410 implementation HEAD. | 37 files / 36 prefixes |
+| C421 | `c5bf9d205934e089d310fbc6677ddc5014314689` | `ed49efef679ae00b28f22e458256ae26671ada96` | C421 synchronization/source snapshot. | 37 files / 36 prefixes; 37 UNKNOWN |
+| Cycle 389 pre-change | `afb63b53650222d901b0b32835678d138ac0761e` | `5967bb61290d036f564e564f9abef740378ded24` | Pre-change inventory snapshot, not the implementation/test HEAD. | 39 files / 38 prefixes; 39 UNKNOWN |
+| Cycle 389 implementation/test | `3897bb47544af9e6c1454cba06d5bed3efff5357` | `22950104392a59a6b91501f37d7da858011125a9` | Separate implementation/test HEAD. | 39 files / 38 prefixes; 39 UNKNOWN |
+| C517 assessment | `aaefdd0c2e2e9cd533082081cc52d7bcb6a4d9af` | `9b6918179058d67480466f2a77df582f28efcc3a` | Assessment document blob `a95871340327cd431794cccae7f4e38af2d08c2c`; PR #24 assessment. | 39 files / 38 prefixes |
+| C517 historical ledger baseline | `def0de7e33d57a05e2ee6e38e43796c24562b425` | `fab3a409f38b5a41a4f7fc0a300425bc0cbff45b` | Historical source-baseline identity recorded by the ledger, not the C517 assessment HEAD. | 39 files / 38 prefixes |
+| C525 report-time implementation | `a9008193f65dc7a2723de0f4fea95b14b06082fd` | `4271aac33fca4f99ce906d1ad44339f9f0eb29ed` | C525 report document blob `12c2e69770475ff4fac10172ad4af55430c5cf82`. | 40 files / 39 prefixes |
+| C525 later code/report HEAD | `ba128b91a3a47ecc646983751c88bd1bf19c795f` | `1ac928dfcf410ae6cff24462f3b94f1890e1e4e1` | Later code/report HEAD; not the report-time implementation HEAD. | 40 files / 39 prefixes |
+| H605 | `e1b058210116a4bc0cd696f6806bc15da988d94f` | `35722f2d5ba80fc647042bb0c3663231900213ba` | Inventory manifest blob `4e63f31368d446e905f4f44565be73337c7188fb`. | 40 files / 39 prefixes |
+
+The two Migration 007 files remain separate source identities in the H605 tree: Sprint 6 `202607260007_sprint6_daily_deedlight.sql`, blob `e0c2379255003b8c7bc85a1fab781e23051f5e47`; Sprint 7 `202607260007_sprint7_pwa_daily_engagement.sql`, blob `8b051cfce05ea75b1ee7a726864e2ad760f6fe5f`. Never collapse them or infer execution identity/order from their shared version prefix.
+
+## Analyzer effect domains and verification boundaries
+
+The H605 analyzer's nine effect domains are exactly: `schema`, `privileges`, `ownership`, `routines`, `dataTransformations`, `backfills`, `dependencies`, `preconditions`, and `postconditions`. The five independently reviewable semantic domains are transformations (`dataTransformations`), backfills, dependencies, preconditions, and postconditions.
+
+The eleven `catalog_only_v1` catalog kinds are a separate contract: schemas, tables, sequences, columns, constraints, indexes, triggers, policies, routines, privileges, and ownership. They are not eleven effect domains and must not be conflated with the nine effect domains. The current analyzer maps only the four catalog-backed effect domains (`schema`, `privileges`, `ownership`, and `routines`) to catalog objects; it does not flatten the five semantic domains into catalog records.
+
+Current static validation pins source/inventory bytes, source ranges and statement digests, checks typed contract shape and structural coverage, verifies signed claims, and compares approved catalog/history facts. The category-contract validator also uses limited regular-expression/lexical checks for operation patterns and schema-qualified relation occurrences in pinned source text. Those checks are source-shape checks only: they are not a PostgreSQL parser, AST, name resolver, or proof of SQL semantic meaning. Structural validation, a regex match, a digest, a signature, or a migration-history row must never be represented as PostgreSQL semantic proof.
+
+The current analyzer does not parse PostgreSQL into ASTs or resolve SQL names, types, operators, routines, dependencies, and procedural behavior against a point-in-time catalog. Its source-review limitations include dynamic SQL, `DO` blocks, conditional DDL, existing-row transformations, trigger side effects, ownership inheritance, and effective role grants. These require line-specific canonical effect records, independent semantic review, and appropriate PostgreSQL/catalog evidence; source inspection alone cannot establish them.
+
+Lexical/static SQL inspection establishes source bytes, source ranges and declared structure, not runtime behavior. PostgreSQL behavioral tests against disposable databases establish only the tested behavior for those isolated schemas, fixtures, versions and execution orders. They do not establish Production execution, live schema equivalence, or migration-history provenance. Production execution requires separately authorized, project-bound evidence; it cannot be inferred from repository or disposable-database results.
+
+`docs/C573_POSTGRESQL_SEMANTIC_VERIFICATION_ARCHITECTURE.md` remains a proposed future architecture: implementation NOT PRESENT and Production acceptance NO-GO. It specifies future PostgreSQL-aware parsing/resolution and separate semantic approval; it does not make those capabilities implemented or accepted in H605. The execution, evidence-acceptance and release dispositions remain distinct: UNKNOWN, NOT_ACCEPTED, and NO-GO respectively.
+
 ---
 ## Finding: exact source mismatch
 
@@ -360,7 +392,7 @@ Classify each migration file and each independently identifiable effect separate
 3. **Unapplied:** authoritative history and catalog/audit evidence jointly prove the effects are absent and no partial/manual execution occurred.
 4. **Partial, drifted, conflicting or unknown:** any effect is missing, altered, conflicting, unverified, or cannot be mapped to a unique source body. Stop; do not push or repair history.
 
-Cycle 389 snapshot counts: 0 verified applied-and-recorded; 0 verified schema-present/history-missing; 0 verified unapplied; 37 UNKNOWN at file level. Effect-level counts are also UNKNOWN. This is an evidence limitation, not a claim that Production has zero objects.
+Cycle 389 snapshot counts: 0 verified applied-and-recorded; 0 verified schema-present/history-missing; 0 verified unapplied; 39 UNKNOWN at file level (39 files / 38 prefixes). C421 snapshot counts: 0 verified applied-and-recorded; 0 verified schema-present/history-missing; 0 verified unapplied; 37 UNKNOWN at file level (37 files / 36 prefixes). Effect-level counts remain UNKNOWN in both snapshots. These are separate historical source inventories, not interchangeable counts. This is an evidence limitation, not a claim that Production has zero objects.
 
 ## Required live evidence before reconciliation
 
