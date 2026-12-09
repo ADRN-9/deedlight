@@ -3,12 +3,25 @@
 **Status: NOT COLLECTED / UNCLASSIFIED for every migration.** This is a source-pinned semantic ledger and evidence plan, not a claim that any migration ran in Production.
 
 - Repository: `ADRN-9/deedlight`
-- Migration source baseline: `def0de7e33d57a05e2ee6e38e43796c24562b425`
-- Inventory: `supabase/migration-inventory.json` (blob SHA-1 `95d514a0bd97ff448c9507252eb1f5e69a507442`)
-- Files: 39; unique versions: 38; duplicate version: `202607260007` (two separate SQL files).
+- Historical C517 migration source baseline: `def0de7e33d57a05e2ee6e38e43796c24562b425`.
+- Opening inventory: historical C517 snapshot, `supabase/migration-inventory.json` (blob SHA-1 `95d514a0bd97ff448c9507252eb1f5e69a507442`).
+- C517 opening count: 39 migration files; 38 unique versions; duplicate version `202607260007` (two separate SQL files). This count belongs to the historical opening snapshot and is preserved here.
+- Subsequent C525 supplement: adds Migration 039 and records inventory blob SHA-1 `4e63f31368d446e905f4f44565be73337c7188fb`, with 40 migration files and 39 unique versions. The C525 section below supplements C517; it does not rewrite C517 source fingerprints or classifications.
 - Production database evidence: none collected; no Production connection/query made.
 
-## Per-file semantic ledger
+## Evidence attribution boundary
+
+Keep these evidence classes separate:
+
+1. **Source inspection** establishes exact repository file bytes, source ranges and Git blob identities only.
+2. **Mapping review** records a reviewer-authored semantic interpretation; its digest and independent approval attest that review, not that SQL executed.
+3. **Signatures** authenticate the exact payload/claims and signer roles under external trust roots; a signature does not create missing execution facts.
+4. **Execution provenance** requires an independently verifiable receipt bound to the project, source, actor, timestamp and execution identity. The current three-field migration-history projection does not provide these facts.
+5. **Production acceptance** requires the complete trusted evidence and semantic verification gates. No source commit, inventory, synthetic test, CI result or unsigned collector receipt is Production acceptance.
+
+The H605 source reference is repository-only: source commit `e1b058210116a4bc0cd696f6806bc15da988d94f`, inventory blob `4e63f31368d446e905f4f44565be73337c7188fb`. C517 and C525 remain historical source snapshots. No Production execution, signature issuance, migration-history mutation or acceptance is claimed.
+
+## Historical C517 per-file semantic ledger
 
 Each row is a distinct SQL file, including both Migration 007 files. Source references are exact file paths and line ranges in the pinned migration baseline. Function signatures below are the declarations in those files; later replacements are explicitly called out. The source fingerprint is the pinned Git blob SHA-1 from the migration inventory.
 
