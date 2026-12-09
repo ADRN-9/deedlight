@@ -2,12 +2,30 @@
 
 Status: security-remediation implementation with synthetic regression coverage. No Production evidence has been collected or classified by this tool. No Production SQL or migration-history mutation is performed.
 
+## H605 source identity and current inventory
+
+This document describes the analyzer at source commit `e1b058210116a4bc0cd696f6806bc15da988d94f` on `feat/c605-external-ledger-authorization`. Its pinned inventory blob is `4e63f31368d446e905f4f44565be73337c7188fb`: 40 migration files, 39 unique versions, including both separate Migration 007 sources and Migration 039. Historical 39/38 counts elsewhere in older records are not the current H605 inventory.
+
+### Unsigned illustrative mapping-approval claims
+
+The following is an illustrative claims object only. It is deliberately unsigned, is not an approval artifact, and contains no signature or approval identifier. The mapping digest placeholder must be computed from the exact canonical mapping; no digest or signature is supplied here.
+
+```json
+{
+  "projectRef": "xaipiovflxomcbfwtwmu",
+  "mappingDigest": "<SHA-256 of canonical mapping>",
+  "inventoryBlobSha1": "4e63f31368d446e905f4f44565be73337c7188fb",
+  "migrationCount": 40,
+  "versionCount": 39
+}
+```
+
 ## Security model
 
 The analyzer does not accept a caller-supplied digest as authorization. Acceptance requires three independent Ed25519-signed artifacts whose signer keys are present in an independently provisioned trust-root bundle:
 
 1. **Production evidence approval** (evidence-approver): binds the exact Production project, SHA-256 of the complete evidence payload, canonical migration mapping digest, read-only query-bundle digest, collector identity and capture timestamp.
-2. **Migration mapping approval** (mapping-approver): binds the exact canonical mapping digest, pinned migration-inventory Git blob SHA-1, 39 migration count and 38 unique version count.
+2. **Migration mapping approval** (mapping-approver): binds the exact canonical mapping digest, pinned migration-inventory Git blob SHA-1, 40 migration count and 39 unique version count.
 3. **Collector authority attestation** (collector): binds the exact project, query bundle, collector identity and capture timestamp, and attests the effective database role and privilege evidence.
 
 The three roles must resolve to active Ed25519 keys with valid key validity windows and three distinct signer identities and key IDs. Evidence and collector approvals must be issued after the exact capture timestamp. Approval artifacts must have valid signatures, valid issue/expiry windows and non-revoked approval IDs. Key revocation is represented in the external trust-root bundle. Signer identity and role are checked against the root; a string in the evidence is not an identity proof.
@@ -59,40 +77,42 @@ The Ed25519 signature covers canonical UTF-8 JSON of all fields except signature
 
 Evidence approval claims must equal, not merely contain: projectRef, evidenceDigest (SHA-256 of canonical complete evidence JSON), mappingDigest (SHA-256 of canonical mapping JSON), queryBundleSha256, collectorIdentity and capturedAt.
 
-Mapping approval claims must equal: projectRef, mappingDigest, inventoryBlobSha1, migrationCount: 39 and versionCount: 38.
+Mapping approval claims must equal exactly: projectRef, mappingDigest, inventoryBlobSha1, migrationCount: 40 and versionCount: 39.
 
-The evidence envelope also contains collectorAuthority: a completed, read-only query execution record bound to the exact Production project, query bundle, collector identity, capture timestamp and unique execution ID. The collector's Ed25519 attestation binds the full evidence digest, the canonical digest of this authority record, and the execution ID. The authority record contains an exact execution receipt with start/completion timestamps, statement count, read-only transaction assertion, query-bundle digest, project, collector, capture time and a result digest over the complete migration-history export, catalog export and effective database-authority result. The result digest is checked against those exact evidence objects; a self-reported execution ID or isolated privilege result is insufficient. The signed database-authority facts must exactly equal the evidence-bound query result; changing either side invalidates the binding. The evidence approver independently signs the complete evidence digest, including the collector authority record.
+The evidence envelope also contains `collectorAuthority`: a completed, read-only query execution record bound to the exact Production project, query bundle, collector identity, capture timestamp and unique execution ID. The collector's Ed25519 attestation binds the full evidence digest, the canonical digest of this authority record, and the execution ID. The authority record contains the execution receipt and result digest over the complete migration-history export, catalog export and effective database-authority result. The evidence approver independently signs the complete evidence digest, including this authority record. This receipt is evidence of collector execution only; it does not attest migration execution.
 
-Collector attestation claims must equal the evidence project, query bundle, collector identity and capture timestamp, and include databaseAuthority:
+Collector attestation claims must equal the evidence project, query bundle, collector identity and capture timestamp, and include databaseAuthority under the `catalog_only_v1` contract:
 
-- named effective database role
-- isSuperuser, canCreateRole, canCreateDatabase, bypassRls, isReplication and ownsObjects all explicitly false
-- aggregate effective privileges exactly CONNECT, USAGE and SELECT
-- complete database-level privilege export containing CONNECT only
-- schema privilege rows whose exact, duplicate-free schema identity set equals the schema objects in the complete catalog export, with USAGE only
-- table/sequence/routine privilege rows whose exact, duplicate-free kind-and-identity set equals the complete catalog export; tables and sequences have SELECT only, routines have no EXECUTE privilege
-- catalog read privilege export containing SELECT only
-- no inherited role memberships
-- no owned schemas
-- privilege proof query-bundle digest exactly matching the approved query bundle
+- Named effective database role; `isSuperuser`, `canCreateRole`, `canCreateDatabase`, `bypassRls`, `isReplication` and `ownsObjects` are all explicitly false.
+- Database-level privileges: `CONNECT` only.
+- System-catalog privileges: `SELECT` only.
+- Migration-history schema `supabase_migrations`: `USAGE` only. Application-data schemas require no privileges.
+- Migration-history table `supabase_migrations.schema_migrations`: `SELECT` only, including its required column-level SELECT evidence. Application-data tables, sequences and routines require no privileges; in particular, application-data table/sequence grants and routine EXECUTE are not part of this collector contract.
+- `requiredAccessSummary` must equal exactly `DATABASE_CONNECT`, `SYSTEM_CATALOG_SELECT`, `MIGRATION_HISTORY_SCHEMA_USAGE` and `MIGRATION_HISTORY_SELECT`, in that order.
+- No inherited role memberships and no owned schemas.
+- Privilege proof query-bundle digest exactly matches the approved query bundle.
+
+The collector verifies complete schema/object/column identity sets from the catalog inventory while requiring empty privilege arrays for application-data objects. Do not broaden this read-only contract to application tables, sequences or routines.
 
 A readOnly: true field and self-declared completeness booleans are not accepted as evidence of authority. Exact schema/object privilege identity sets are compared to the catalog inventory, duplicate/omitted/unexpected identities fail closed, and the collector signature binds the full query result digest. Collector attestation must be signed by a trusted collector identity, and its signed database-authority facts must be independently established by the approved collector query bundle. The execution receipt requires startedAt <= completedAt <= capturedAt <= now; every migration history row requires executedAt <= capturedAt <= now.
 
 ## Evidence envelope
 
+Evidence schema version 2 requires exactly these eight top-level properties: `schemaVersion`, `provenance`, `history`, `catalog`, `collectorAuthority`, `mapping`, `backfillMeasurements` and `conditionVerifications`. `externalExecutionProvenance` is the only optional additional top-level property currently accepted.
+
 Evidence schema version 2 contains:
 
 - provenance: environment production, exact project ref xaipiovflxomcbfwtwmu, capture timestamp, collector identity and query-bundle SHA-256.
-- history: complete true and all rows with version, exact migration name, source blob SHA-1 when available, execution timestamp, executor and execution ID.
+- history: exactly `complete` and `rows`; each row contains only three database facts: `version`, `name` and `recordedStatementCount`. These rows do not contain a source blob SHA-1, execution timestamp, executor or execution ID; do not attribute those fields to `schema_migrations`.
 - catalog: stable kind, identity and SHA-256 fingerprint records plus an exact required-kind dimension list, all bound into the signed collector query-result digest. A boolean complete flag is not used as proof.
 - collectorAuthority: exact read-only privilege-query execution metadata and the databaseAuthority result bound by the trusted collector signature.
-- mapping: schema version 1 and the exact 39 migration effect entries, including source-linked review dispositions for all nine domains.
+- mapping: schema version 1 and the exact 40 migration effect entries, including source-linked review dispositions for all nine domains.
 
-Evidence must be no more than 24 hours old. Future timestamps, migration execution after capture, capture after the current time, query completion after capture, wrong project refs, incomplete history/catalog exports, malformed history names/versions, unrecognized versions, missing catalog dimensions, untrusted signers, invalid signatures, expired/revoked approvals, mismatched claims or trust-root digest mismatches fail closed to Unknown.
+Evidence must be no more than 24 hours old. Future capture timestamps, query completion after capture, wrong project refs, incomplete history/catalog exports, malformed history names/versions, unrecognized versions, missing catalog dimensions, untrusted signers, invalid signatures, expired/revoked approvals, mismatched claims or trust-root digest mismatches fail closed to Unknown. The three-field migration-history rows do not establish migration execution time, actor, source blob or execution ID.
 
 ## Migration-effect mapping contract
 
-Every one of the 39 migration source entries must bind its exact path and pinned Git blob SHA-1 and explicitly include all nine effect domains. Each entry also contains a coverage record for every domain. Every coverage record must declare disposition: effects when effects are mapped or disposition: none when the domain is empty, include a substantive reviewer rationale, and cite one or more valid source line ranges within that exact migration file. An empty effects array without a source-linked no-effect review is invalid. Mapping top-level fields, migration-entry fields, effect-domain fields, coverage records and individual effect fields are schema-allowlisted; unsupported extra fields or domains are rejected.
+Every one of the 40 migration source entries must bind its exact path and pinned Git blob SHA-1 and explicitly include all nine effect domains. Each entry also contains a coverage record for every domain. Every coverage record must declare disposition: effects when effects are mapped or disposition: none when the domain is empty, include a substantive reviewer rationale, and cite one or more valid source line ranges within that exact migration file. An empty effects array without a source-linked no-effect review is invalid. Mapping top-level fields, migration-entry fields, effect-domain fields, coverage records and individual effect fields are schema-allowlisted; unsupported extra fields or domains are rejected.
 
 | Domain | Required coverage |
 |---|---|
@@ -131,28 +151,48 @@ Routine ACL fingerprints must account for PUBLIC, anon, authenticated and servic
 
 ## Migration-history identity and classification
 
-The analyzer separates schema representation, history recording and exact source execution:
+The analyzer separates catalog representation from the limited facts in Supabase migration history. Each history row contains only `version`, `name` and `recordedStatementCount`; it cannot bind a row to the migration source blob, execution timestamp, executor or execution ID. Therefore no current row can establish exact source execution. A matching catalog effect set is reported as `Schema represented but history ambiguous`, never as `Applied and verified`. A missing history row and absent catalog effects still cannot prove non-execution because manual or partial execution may have occurred. Both distinct `202607260007` sources remain ambiguous; one version row cannot identify both bodies.
 
-- A history version is not enough. The migration name must match the source filename suffix.
-- Exact execution requires one history row, exact version/name, exact source blob SHA-1 and valid execution timestamp, nonempty executor and execution ID, and a unique execution ID across the complete history export.
-- Matching catalog effects without exact execution metadata are classified as Schema represented but history ambiguous, never Applied and verified.
-- Duplicate version 202607260007 always remains ambiguous, even if one history row matches one of the two filenames. A row cannot prove execution of both distinct source bodies.
+### Classification vocabulary versus H605-reachable outcomes
 
-Classifications:
+The five-state vocabulary remains: `Applied and verified`, `Schema represented but history ambiguous`, `Verified unapplied`, `Partial or drifted` and `Unknown`. It is a policy vocabulary, not a claim that all five states are currently reachable.
 
-- **Applied and verified**: authenticated complete mapping, all expected effects match, and exact source execution is established by unique history metadata.
-- **Schema represented but history ambiguous**: all mapped effects exist but history is absent, non-unique, lacks exact source identity, or shares a duplicate version.
-- **Verified unapplied**: authenticated complete history and effect exports show no history execution and no expected mapped effects.
-- **Partial or drifted**: some effects are missing, an effect fingerprint conflicts, or history exists while mapped effects are incomplete.
-- **Unknown**: trust, source, mapping, evidence or catalog checks are missing, malformed or ambiguous.
+The H605 `classifyOne` implementation can currently emit only three outcomes: `Schema represented but history ambiguous`, `Partial or drifted` and `Unknown`. `Applied and verified` and `Verified unapplied` are not currently established or emitted: the history projection lacks authenticated execution provenance, and absence of current effects/history is not proof that a migration never ran. The aggregate count object includes all five labels, but a zero count for either unreachable label is not positive evidence.
+
+- **Schema represented but history ambiguous**: every mapped catalog effect fingerprint matches, but source execution is not authenticated.
+- **Partial or drifted**: some expected catalog effects are missing or conflict, or history exists while mapped effects are incomplete.
+- **Unknown**: source, mapping, evidence, trust or catalog is incomplete/ambiguous, or no expected effects are established.
+
+Duplicate version 202607260007 remains ambiguous regardless of the row's name.
 
 Acceptance mode fails on all unresolved ambiguity, including both duplicate-007 rows. Reporting mode is explicitly non-acceptance.
+
+## Category-specific effect contracts and semantic blockers
+
+The five non-catalog domains use distinct source-bound contracts; they are not catalog object kinds and are not proven by lexical matching alone:
+
+- **dataTransformations** — recognized operation (`INSERT_SELECT`, `UPDATE`, `DELETE`, `UPSERT` or `MERGE`), structured source-relation list, target relation, optional predicate digest, inclusive source line range and source-statement SHA-256. The current operation/relation checks are lexical consistency checks, not PostgreSQL AST parsing or semantic resolution.
+- **backfills** — target relation, exact predicate and digest, source range/digest, and an independently measured non-negative row count bound to query/result digests, capture time, execution ID and source blob. A matching `backfillMeasurements` record is mandatory. Source SQL and a self-reported count do not prove execution or affected rows.
+- **dependencies** — typed edge (`foreign_key`, `view_source`, `routine_call` or `data_order`), structured from/to relations, and a distinct prerequisite migration path/blob plus source range/digest. Inventory membership does not prove the semantic dependency edge.
+- **preconditions** and **postconditions** — predicate SQL and digest, explicit expected outcome (`true`, `false`, `zero_rows` or `nonzero_rows`), source range/digest, and an independently verified observed outcome bound to query/result digests, capture time, execution ID and exact source blob. Matching `conditionVerifications` records are mandatory.
+
+The analyzer's unresolved blockers remain explicit: no PostgreSQL-aware semantic parsing/review for data transformations; no independently verifiable PostgreSQL execution results for backfills; no PostgreSQL-aware dependency analysis/review; and no independently verifiable predicate execution evidence for preconditions or postconditions. The current adapter emits empty `backfillMeasurements` and `conditionVerifications` arrays, so these domains cannot clear authenticated acceptance. Even a signed `none` disposition does not prove that a non-catalog effect is absent. All five non-catalog domains therefore remain UNKNOWN until the missing independent semantic and execution evidence exists.
+
+Precondition identifiers PC01–PC14 are retained as identifiers without renumbering or reinterpretation in this documentation update. Their individual source-bound predicates and outcomes must continue to be evaluated under the category contracts above; this paragraph does not claim that any condition was executed or verified.
+
+## Independent roles and unsigned receipt boundary
+
+- **Evidence approver** independently approves the complete evidence payload digest, including provenance, catalog, history, mapping, collector authority and required measurement/condition arrays.
+- **Mapping approver** independently approves the canonical complete mapping digest and exact inventory identity/count claims.
+- **Collector** performs only the catalog/history read-only collection under `catalog_only_v1` and attests the exact query execution and effective database authority. The collector cannot approve the mapping or approve its own evidence.
+
+The three roles require distinct signer identities, key IDs and approval IDs, each resolved through the independently provisioned trust-root bundle. Trust roots are external to the repository; public trust material is pinned by protected runtime configuration, and private signing keys never enter the repository or evidence export. No role may reuse another role's key. The collector's raw receipt is explicitly `NOT_SIGNED` and acceptance-prohibited until independent signing and verification. A collector receipt, even when later attested, proves only its bounded read-only query execution—not migration execution or Production acceptance.
 
 ## Forward-only reconciliation proposal
 
 1. Provision and independently approve the public trust-root bundle; protect its canonical SHA-256 in runtime configuration.
 2. Obtain DBA-authorized read-only Production exports and signed collector attestation.
-3. Have independent reviewers approve the full 39-migration effect mapping and sign its canonical digest.
+3. Have the independent mapping approver approve the full 40-migration effect mapping and sign its canonical digest.
 4. Sign the exact evidence digest, mapping digest, query bundle, project, collector identity and capture timestamp.
 5. Run acceptance mode and investigate every Unknown, Partial/drifted and ambiguous result.
 6. Establish a verified backup/PITR restore point and rehearse restoration before any schema mutation.
