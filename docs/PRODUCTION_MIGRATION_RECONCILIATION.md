@@ -6,6 +6,22 @@
 **Stack verification:** 223 commits ahead, 0 behind; merge base exactly equals PR #10 head.  
 **Production:** NO-GO. No Production SQL, migration history, deploy, merge, or retarget operation was performed.
 
+## Current H605 implementation reference (repository source only; not Production evidence)
+
+The following source identity is the current H605 implementation reference used for this documentation update. It is a repository candidate, not evidence that any migration ran in Production.
+
+- Repository: `ADRN-9/deedlight`
+- Source branch: `feat/c605-external-ledger-authorization`
+- Source commit: `e1b058210116a4bc0cd696f6806bc15da988d94f`
+- Inventory: `supabase/migration-inventory.json`, Git blob SHA-1 `4e63f31368d446e905f4f44565be73337c7188fb`
+- Inventory size: 40 migration files and 39 unique version prefixes; both distinct Migration 007 files remain present.
+- Analyzer: `scripts/reconcile-migration-evidence.mjs`, blob `e64c4392584ed295f4ae33259056bc560e87aadc`
+- Collector: `scripts/collect-production-migration-evidence.mjs`, blob `64a2f17152fd8336d74295f038ad1b2bc03d60a8`
+- Category contract validator: `scripts/migration-effect-contracts.mjs`, blob `4d4aa1ddd7622772f24c2e7c4c291ebf27ade2b1`
+
+The Cycle 389, C421 and earlier inventories below are historical snapshots. Their then-current counts, fingerprints and classifications are retained in their original revision context and must not be read as the H605 inventory. C525 separately records the Migration 039 source delta. Source inspection, a repository commit, a signature, an execution receipt and Production acceptance are distinct evidence classes. This reference establishes only source identity and repository content. No Production query, migration execution, signature issuance, migration-history mutation or Production acceptance is claimed.
+
+---
 ## Finding: exact source mismatch
 
 The two historical Sprint 6/7 files sharing prefix `202607260007` are distinct and unchanged. Sprint 6 migration 007 explicitly replaces `public.is_admin()` with this SQL body:
@@ -65,19 +81,19 @@ This does **not** establish that Production has the same schema, source body, co
 
 ---
 
-# Cycle 389 — Current repository inventory and SQL aggregate integrity
+# Cycle 389 — Historical repository inventory and SQL aggregate integrity
 
-**Current source snapshot before Cycle 389 changes:** `afb63b53650222d901b0b32835678d138ac0761e`  
+**Cycle 389 source snapshot before its changes:** `afb63b53650222d901b0b32835678d138ac0761e`  
 **Repository:** ADRN-9/deedlight  
 **PR:** #22 — OPEN / DRAFT / UNMERGED  
 **Branch:** security/private-daily-journey-admin-isolation-c408  
 **Stack:** PR #22 targets PR #10's branch at `6a3660bbe2fd6beb2ddada43d5e77ff5ac9f3793`; comparison is 199 commits ahead / 0 behind with that exact merge base.  
-**Current inventory:** 39 migration files; 38 unique version prefixes.  
-**Current Production disposition:** all 39 migrations UNKNOWN; no Production execution or schema-equivalence claim is made.
+**Cycle 389 inventory:** 39 migration files; 38 unique version prefixes.  
+**Cycle 389 Production disposition:** all 39 migrations UNKNOWN; no Production execution or schema-equivalence claim is made.
 
 > Historical C421/C410/C404 and earlier observations below are retained as historical snapshots. In particular, the old C421 count of 37 files / 36 prefixes and its 37 UNKNOWN classifications describes its then-current tree, not the Cycle 389 tree. The two additional migrations now present are 037 and 038.
 
-## Current exact migration inventory
+## Cycle 389 historical exact migration inventory
 
 The pinned inventory is `supabase/migration-inventory.json`, whose own Git blob SHA-1 is pinned in the verifier as `95d514a0bd97ff448c9507252eb1f5e69a507442`. Each migration Git blob SHA-1 is the exact Git object hash of the original migration bytes. The complete inventory has 39 rows, 38 distinct 12-digit prefixes, and exactly one intentional duplicate group: both distinct `202607260007` files. No migration file was renamed, merged, or rewritten.
 
@@ -344,7 +360,7 @@ Classify each migration file and each independently identifiable effect separate
 3. **Unapplied:** authoritative history and catalog/audit evidence jointly prove the effects are absent and no partial/manual execution occurred.
 4. **Partial, drifted, conflicting or unknown:** any effect is missing, altered, conflicting, unverified, or cannot be mapped to a unique source body. Stop; do not push or repair history.
 
-Current counts: 0 verified applied-and-recorded; 0 verified schema-present/history-missing; 0 verified unapplied; 37 UNKNOWN at file level. Effect-level counts are also UNKNOWN. This is an evidence limitation, not a claim that Production has zero objects.
+Cycle 389 snapshot counts: 0 verified applied-and-recorded; 0 verified schema-present/history-missing; 0 verified unapplied; 37 UNKNOWN at file level. Effect-level counts are also UNKNOWN. This is an evidence limitation, not a claim that Production has zero objects.
 
 ## Required live evidence before reconciliation
 
