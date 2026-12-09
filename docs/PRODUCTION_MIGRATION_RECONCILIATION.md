@@ -1,4 +1,4 @@
-# Cycle 390 — Sprint 6 / Migration 038 administrator fingerprint compatibility
+# Historical Cycle 390 — Sprint 6 / Migration 038 administrator fingerprint compatibility
 
 **Verified starting HEAD:** `f95ccb9b7bb37eb625dace69e41d2655fb85025d`  
 **PR #22:** OPEN / DRAFT / UNMERGED  
