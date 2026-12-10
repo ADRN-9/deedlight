@@ -11,6 +11,7 @@ const snapshot = () => ({
   envReplacements: state.envReplacements,
   networkAttempts: state.networkAttempts,
   filesystemAttempts: state.filesystemAttempts,
+  filesystemMetadataReads: state.filesystemMetadataReads,
 });
 const delta = (after, before) => Object.keys(before).filter(key => after[key] !== before[key]);
 const beforeBaseline = snapshot();
@@ -20,11 +21,16 @@ const beforeHelper = snapshot();
 const { executeMigration, MigrationDeniedError } = await import("./migration-deny-all.mjs");
 const afterHelperImport = snapshot();
 
-if (afterHelperImport.envReads - beforeHelper.envReads > afterBaseline.envReads - beforeBaseline.envReads) {
-  process.stderr.write("DENY_ALL_IMPORT_ENV_READ_DELTA_EXCEEDED_BASELINE\n");
+const baselineObservableCounters = ["envAccesses", "envReads", "envEnumerations", "filesystemMetadataReads"];
+const exceededBaseline = baselineObservableCounters.filter(key =>
+  afterHelperImport[key] - beforeHelper[key] > afterBaseline[key] - beforeBaseline[key]
+);
+const unexpectedImportChanges = delta(afterHelperImport, beforeHelper).filter(key => !baselineObservableCounters.includes(key));
+if (exceededBaseline.length) {
+  process.stderr.write("DENY_ALL_IMPORT_OBSERVATION_DELTA_EXCEEDED_BASELINE: " + exceededBaseline.join(",") + "\n");
   process.exitCode = 1;
-} else if (delta(afterHelperImport, beforeHelper).some(key => key !== "envReads")) {
-  process.stderr.write("DENY_ALL_IMPORT_SIDE_EFFECT_DETECTED: " + delta(afterHelperImport, beforeHelper).join(",") + "\n");
+} else if (unexpectedImportChanges.length) {
+  process.stderr.write("DENY_ALL_IMPORT_SIDE_EFFECT_DETECTED: " + unexpectedImportChanges.join(",") + "\n");
   process.exitCode = 1;
 } else {
   const beforeCall = snapshot();

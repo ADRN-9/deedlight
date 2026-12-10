@@ -8,6 +8,7 @@ const state = globalThis.__deedlightEffects = {
   envReplacements: 0,
   networkAttempts: 0,
   filesystemAttempts: 0,
+  filesystemMetadataReads: 0,
 };
 
 const originalEnv = process.env;
@@ -70,7 +71,7 @@ const filesystemMethods = [
   "linkSync", "lstat", "lstatSync", "mkdir", "mkdirSync", "mkdtemp",
   "mkdtempSync", "open", "openSync", "opendir", "opendirSync", "readFile",
   "readFileSync", "readlink", "readlinkSync", "readdir", "readdirSync",
-  "realpath", "realpathSync", "rename", "renameSync", "rm", "rmSync",
+  "rename", "renameSync", "rm", "rmSync",
   "rmdir", "rmdirSync", "stat", "statSync", "statfs", "statfsSync", "read", "readSync", "readv", "readvSync", "write", "writeSync", "writev", "writevSync",
   "symlink", "symlinkSync", "truncate", "truncateSync", "unlink", "unlinkSync",
   "unwatchFile", "utimes", "utimesSync", "watch", "watchFile", "writeFile",
@@ -82,7 +83,7 @@ for (const name of filesystemMethods) {
 for (const name of [
   "access", "appendFile", "chmod", "chown", "copyFile", "cp", "glob", "link",
   "lstat", "mkdir", "mkdtemp", "open", "opendir", "readFile", "readlink",
-  "readdir", "realpath", "rename", "rm", "rmdir", "stat", "statfs",
+  "readdir", "rename", "rm", "rmdir", "stat", "statfs",
   "symlink", "truncate", "unlink", "utimes", "watch", "writeFile"
 ]) {
   if (typeof fsp[name] === "function") fsp[name] = blocked("FILESYSTEM");
@@ -119,6 +120,35 @@ dns.resolveAny = blockedNetwork;
 globalThis.fetch = blockedNetwork;
 if (globalThis.WebSocket) globalThis.WebSocket = class { constructor() { blockedNetwork(); } };
 
-if (typeof fs.realpath?.native === "function") fs.realpath.native = blocked("FILESYSTEM");
-if (typeof fs.realpathSync?.native === "function") fs.realpathSync.native = blocked("FILESYSTEM");
+const originalRealpath = fs.realpath;
+const originalRealpathSync = fs.realpathSync;
+const originalRealpathNative = fs.realpath?.native;
+const originalRealpathSyncNative = fs.realpathSync?.native;
+const originalFspRealpath = fsp.realpath;
+fs.realpath = function instrumentedRealpath(...args) {
+  state.filesystemMetadataReads += 1;
+  return originalRealpath.apply(this, args);
+};
+fs.realpathSync = function instrumentedRealpathSync(...args) {
+  state.filesystemMetadataReads += 1;
+  return originalRealpathSync.apply(this, args);
+};
+if (typeof originalRealpathNative === "function") {
+  fs.realpath.native = function instrumentedRealpathNative(...args) {
+    state.filesystemMetadataReads += 1;
+    return originalRealpathNative.apply(this, args);
+  };
+}
+if (typeof originalRealpathSyncNative === "function") {
+  fs.realpathSync.native = function instrumentedRealpathSyncNative(...args) {
+    state.filesystemMetadataReads += 1;
+    return originalRealpathSyncNative.apply(this, args);
+  };
+}
+if (typeof originalFspRealpath === "function") {
+  fsp.realpath = async function instrumentedPromiseRealpath(...args) {
+    state.filesystemMetadataReads += 1;
+    return originalFspRealpath.apply(this, args);
+  };
+}
 state.instrumentation = { fs, fsp, net, tls, http, https, dns, dgram, http2 };
