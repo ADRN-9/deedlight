@@ -202,7 +202,7 @@ SQL
 run_named_sql "deedlight-binding-duplicate-first" "$TMP_DIR/duplicate-first.out" <<'SQL' &
 begin;
 set role service_role;
-select public.record_resend_provider_event('deedlight-concurrency-duplicate','email.delivered','deedlight-resend-duplicate','binding-duplicate@example.test',null,clock_timestamp());
+select public.record_resend_provider_event('deedlight-concurrency-duplicate','email.delivered','deedlight-resend-duplicate','binding-duplicate@example.test',null,'2026-12-10T00:00:00Z'::timestamptz);
 reset role;
 commit;
 SQL
@@ -211,7 +211,7 @@ wait_for_activity "deedlight-binding-duplicate-first" "record_resend_provider_ev
 run_named_sql "deedlight-binding-duplicate-second" "$TMP_DIR/duplicate-second.out" <<'SQL' &
 begin;
 set role service_role;
-select public.record_resend_provider_event('deedlight-concurrency-duplicate','email.delivered','deedlight-resend-duplicate','binding-duplicate@example.test',null,clock_timestamp());
+select public.record_resend_provider_event('deedlight-concurrency-duplicate','email.delivered','deedlight-resend-duplicate','binding-duplicate@example.test',null,'2026-12-10T00:00:00Z'::timestamptz);
 reset role;
 commit;
 SQL
@@ -239,7 +239,7 @@ SQL
 run_named_sql "deedlight-binding-conflict-first" "$TMP_DIR/conflict-first.out" <<'SQL' &
 begin;
 set role service_role;
-select public.record_resend_provider_event('deedlight-concurrency-conflict','email.delivered','deedlight-resend-conflict','binding-duplicate@example.test',null,clock_timestamp());
+select public.record_resend_provider_event('deedlight-concurrency-conflict','email.delivered','deedlight-resend-conflict','binding-duplicate@example.test',null,'2026-12-10T00:00:00Z'::timestamptz);
 reset role;
 commit;
 SQL
@@ -248,7 +248,7 @@ wait_for_activity "deedlight-binding-conflict-first" "record_resend_provider_eve
 run_named_sql "deedlight-binding-conflict-second" "$TMP_DIR/conflict-second.out" <<'SQL' &
 begin;
 set role service_role;
-select public.record_resend_provider_event('deedlight-concurrency-conflict','email.complained','deedlight-resend-conflict','binding-duplicate@example.test',null,clock_timestamp());
+select public.record_resend_provider_event('deedlight-concurrency-conflict','email.complained','deedlight-resend-conflict','binding-duplicate@example.test',null,'2026-12-10T00:00:00Z'::timestamptz);
 reset role;
 commit;
 SQL
