@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -eEuo pipefail
+trap 'status=$?; echo "provider-event binding regression failed at line ${LINENO}: ${BASH_COMMAND} (exit ${status})" >&2' ERR
 
 : "$DATABASE_URL"
 if [[ "$DEEDLIGHT_TEST_DISPOSABLE" != "1" ]]; then
@@ -255,8 +256,10 @@ CONFLICT_PID=$!
 wait_for_activity "deedlight-binding-conflict-second" "record_resend_provider_event" lock
 release_barrier "binding-conflict"
 wait "$FIRST_PID"
+echo "provider-event binding: first conflicting-identity transaction committed"
 if wait "$CONFLICT_PID"; then echo "Conflicting provider event identity unexpectedly succeeded." >&2; exit 1; fi
 grep -Fq "Provider event ID was reused with different content" "$TMP_DIR/conflict-second.out" || { cat "$TMP_DIR/conflict-second.out" >&2; exit 1; }
+echo "provider-event binding: conflicting identity rejected"
 assert_value "select count(*) from public.delivery_provider_events where provider_event_id='deedlight-concurrency-conflict'" "1"
 run_sql -c "drop trigger deedlight_hold_provider_event_insert on public.delivery_provider_events; drop function public.deedlight_hold_provider_event_insert()"
 
