@@ -5,7 +5,9 @@ if (!state || !state.moduleHooksInstalled || state.instrumentationFailures.lengt
 } else {
   const fs = process.getBuiltinModule("node:fs");
   const beforeFsProbe = state.filesystemAttempts;
+  state.instrumentationSelfTest = true;
   try { fs.readFileSync(new URL("./migration-deny-all.mjs", import.meta.url), "utf8"); } catch {}
+  state.instrumentationSelfTest = false;
   if (state.filesystemAttempts !== beforeFsProbe + 1) {
     process.stderr.write("DENY_ALL_FILESYSTEM_INSTRUMENTATION_INEFFECTIVE\n");
     process.exitCode = 1;

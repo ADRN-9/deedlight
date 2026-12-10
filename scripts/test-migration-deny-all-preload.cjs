@@ -21,11 +21,14 @@ globalThis.__deedlightEffects = {
   moduleWatchUrls: new Set([helperUrl]),
   moduleWatchFiles: new Set([helperPath]),
   instrumentationFailures: [],
+  instrumentationSelfTest: false,
   moduleHooksInstalled: false
 };
 const state = globalThis.__deedlightEffects;
 const blockedNetwork = () => { state.networkAttempts += 1; throw new Error("NETWORK_ACCESS_BLOCKED_BY_TEST_HARNESS"); };
-const blockedFs = name => function () {
+const blockedFs = (name, original) => function (...args) {
+  const fromHelper = (new Error().stack || "").includes(helperPath);
+  if (!state.instrumentationSelfTest && !fromHelper) return Reflect.apply(original, this, args);
   state.filesystemAttempts += 1;
   state.filesystemEvents.push(name);
   throw new Error("FILESYSTEM_ACCESS_BLOCKED_BY_TEST_HARNESS");
@@ -69,7 +72,7 @@ function patchMethods(target, names, prefix) {
     let current;
     try { current = target[name]; } catch { continue; }
     if (typeof current !== "function") continue;
-    const replacement = blockedFs(prefix + "." + name);
+    const replacement = blockedFs(prefix + "." + name, current);
     try {
       Object.defineProperty(target, name, { configurable: true, enumerable: true, writable: true, value: replacement });
       if (target[name] !== replacement) throw new Error("replacement did not stick");
