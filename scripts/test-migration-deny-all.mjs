@@ -200,6 +200,18 @@ test("rejects duplicate and conflicting psql connection arguments", () => {
     "scripts/test-run.sql": "select 1;\n",
   }, /Duplicate\/conflicting/);
 });
+test("handles explicit working-directory keys without evaluating a hyphen as subtraction", () => {
+  const root = fixture({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - working-directory: .\n        run: echo safe\n",
+  });
+  try { assert.equal(verifyRepository(root).workflows, 1); }
+  finally { rmSync(root, { recursive: true, force: true }); }
+});
+test("rejects non-root workflow step working directories", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - working-directory: scripts\n        run: echo safe\n",
+  }, /Non-root step working-directory/);
+});
 test("recognizes the executable after npx rather than treating npx as its own target", () => {
   const root = fixture({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  typecheck:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npx tsc --noEmit\n",

@@ -500,7 +500,7 @@ function inspectUse(root, spec, workflows, actions, scripts, packageScripts, opa
   actions.add(manifest);
   const action = yamlFile(manifest);
   inspectEnv(root, action.env, "local action " + manifest, scripts);
-  if (action.defaults && action.defaults.run && ((action.defaults.run.working-directory && ![".", "./"].includes(action.defaults.run.working-directory)) || (action.defaults.run.shell && !["bash", "sh"].includes(action.defaults.run.shell)))) fail("Unsupported local action run defaults in " + manifest);
+  if (action.defaults && action.defaults.run && ((action.defaults.run["working-directory"] && ![".", "./"].includes(action.defaults.run["working-directory"])) || (action.defaults.run.shell && !["bash", "sh"].includes(action.defaults.run.shell)))) fail("Unsupported local action run defaults in " + manifest);
   const using = action.runs && action.runs.using;
   if (using === "composite") inspectSteps(root, action.runs.steps, workflows, actions, scripts, packageScripts, manifest, opaqueSurfaces);
   else if (["node16", "node20", "node24"].includes(using)) {
@@ -511,7 +511,7 @@ function inspectSteps(root, steps, workflows, actions, scripts, packageScripts, 
   if (!Array.isArray(steps)) fail("Steps must be a YAML list in " + label);
   for (const step of steps) {
     if (!step || typeof step !== "object") fail("Malformed step in " + label);
-    if (step.working-directory && step.working-directory !== "." && step.working-directory !== "./") fail("Non-root step working-directory is unsupported in " + label);
+    if (step["working-directory"] && step["working-directory"] !== "." && step["working-directory"] !== "./") fail("Non-root step working-directory is unsupported in " + label);
     inspectEnv(root, step.env, label + " step environment", scripts);
     if (step.environment) opaqueSurfaces.add("step deployment environment in " + label);
     if (step.uses) inspectUse(root, step.uses, workflows, actions, scripts, packageScripts, opaqueSurfaces);
@@ -540,7 +540,7 @@ function inspectWorkflow(root, file, workflows, actions, scripts, packageScripts
   inspectEnv(root, wf.env, "workflow environment " + file, scripts);
   inspectPermissions(wf.permissions, "workflow " + file);
   if (wf.on && wf.on.workflow_call && wf.on.workflow_call.secrets) opaqueSurfaces.add("workflow_call secret declarations in " + file);
-  if (wf.defaults && wf.defaults.run && ((wf.defaults.run.working-directory && ![".", "./"].includes(wf.defaults.run.working-directory)) || (wf.defaults.run.shell && !["bash", "sh"].includes(wf.defaults.run.shell)))) fail("Unsupported workflow-level run defaults in " + file);
+  if (wf.defaults && wf.defaults.run && ((wf.defaults.run["working-directory"] && ![".", "./"].includes(wf.defaults.run["working-directory"])) || (wf.defaults.run.shell && !["bash", "sh"].includes(wf.defaults.run.shell)))) fail("Unsupported workflow-level run defaults in " + file);
   if (!wf.jobs || typeof wf.jobs !== "object") fail("Workflow has no jobs mapping: " + file);
   for (const [name, job] of Object.entries(wf.jobs)) {
     if (!job || typeof job !== "object" || Array.isArray(job)) fail("Malformed workflow job in " + file + ": " + name);
@@ -551,7 +551,7 @@ function inspectWorkflow(root, file, workflows, actions, scripts, packageScripts
     if (job.secrets) opaqueSurfaces.add("reusable workflow secrets in " + file + " job " + name);
     if (job.with && Object.values(job.with).some(value => typeof value === "string" && /\$\{\{\s*secrets\./i.test(value))) opaqueSurfaces.add("secret input to reusable workflow in " + file + " job " + name);
     if (job.services) for (const [service, config] of Object.entries(job.services)) opaqueSurfaces.add("service container " + service + " (" + (config && config.image || "dynamic image") + ") in " + file + " job " + name);
-    if (job.defaults && job.defaults.run && ((job.defaults.run.working-directory && ![".", "./"].includes(job.defaults.run.working-directory)) || (job.defaults.run.shell && !["bash", "sh"].includes(job.defaults.run.shell)))) fail("Unsupported job-level run defaults in " + file + " job " + name);
+    if (job.defaults && job.defaults.run && ((job.defaults.run["working-directory"] && ![".", "./"].includes(job.defaults.run["working-directory"])) || (job.defaults.run.shell && !["bash", "sh"].includes(job.defaults.run.shell)))) fail("Unsupported job-level run defaults in " + file + " job " + name);
     if (job.uses) inspectUse(root, job.uses, workflows, actions, scripts, packageScripts, opaqueSurfaces);
     if (job.steps) inspectSteps(root, job.steps, workflows, actions, scripts, packageScripts, file + " job " + name, opaqueSurfaces);
   }
