@@ -36,21 +36,21 @@ test("rejects Reviewer 747 exact workflow -> node script -> spawnSync -> supabas
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "import { spawnSync } from 'node:child_process';\nspawnSync('supabase', ['db', 'push']);\n",
-  }, /Child-process module|Child-process API/);
+  }, /Child-process\/module loader|Child-process API/);
 });
 test("follows transitive local JavaScript imports", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "import './lib/runner.mjs';\n",
     "scripts/lib/runner.mjs": "const cp = await import('node:child_process'); cp.execFileSync('supabase', ['db','reset']);\n",
-  }, /Child-process module|Dynamic process/);
+  }, /Child-process\/module loader|Dynamic process/);
 });
 test("follows TypeScript local imports through the configured @ root alias", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "import '@/scripts/lib/runner.ts';\n",
     "scripts/lib/runner.ts": "import { spawnSync } from 'node:child_process';\nspawnSync('supabase', ['db', 'push']);\n",
-  }, /Child-process.module import|Child-process API/);
+  }, /Child-process\/module loader import|Child-process API/);
 });
 test("rejects process.getBuiltinModule access to child_process", () => {
   rejects({
@@ -75,21 +75,21 @@ test("follows local composite action manifests", () => {
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/migrate\n",
     ".github/actions/migrate/action.yml": "name: migrate\nruns:\n  using: composite\n  steps:\n    - run: node scripts/migrate.mjs\n      shell: bash\n",
     "scripts/migrate.mjs": "import 'node:child_process';\n",
-  }, /Child-process module/);
+  }, /Child-process\/module loader/);
 });
 test("follows reusable local workflows", () => {
   rejects({
     ".github/workflows/main.yml": "name: root\non: push\njobs:\n  call:\n    uses: ./.github/workflows/reusable.yml\n",
     ".github/workflows/reusable.yml": "name: nested\non: workflow_call\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "import 'node:child_process';\n",
-  }, /Child-process module/);
+  }, /Child-process\/module loader/);
 });
 test("follows npm run aliases recursively", () => {
   rejects({
     "package.json": JSON.stringify({ scripts: { prepare: "npm run inner", inner: "node scripts/migrate.mjs" } }),
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run prepare\n",
     "scripts/migrate.mjs": "const cp = require('node:child_process');\ncp.spawnSync('supabase', ['link']);\n",
-  }, /Child-process module|Child-process API/);
+  }, /Child-process\/module loader|Child-process API/);
 });
 test("rejects shell variables assembled across lines", () => {
   rejects({
@@ -98,16 +98,16 @@ test("rejects shell variables assembled across lines", () => {
 });
 test("follows line-continued local script commands", () => {
   rejects({
-    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node \\\n          scripts/migrate.mjs\n",
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          node \\\n            scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "import 'node:child_process';\n",
-  }, /Child-process module/);
+  }, /Child-process\/module loader/);
 });
 test("traces the actual Node entrypoint after a harmless --import preload", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --import scripts/safe-preload.mjs scripts/migrate.mjs\n",
     "scripts/safe-preload.mjs": "export const loaded = true;\n",
     "scripts/migrate.mjs": "import { spawnSync } from 'node:child_process';\nspawnSync('supabase', ['db','push']);\n",
-  }, /Child-process module|Child-process API/);
+  }, /Child-process\/module loader|Child-process API/);
 });
 test("traces multiple separate and equals-form Node preloads and the final entrypoint", () => {
   rejects({
@@ -116,28 +116,28 @@ test("traces multiple separate and equals-form Node preloads and the final entry
     "scripts/safe-preload.mjs": "export const loaded = true;\n",
     "scripts/safe-loader.mjs": "export {};\n",
     "scripts/migrate.mjs": "import { execFileSync } from 'node:child_process';\nexecFileSync('supabase', ['db','reset']);\n",
-  }, /Child-process module|Child-process API/);
+  }, /Child-process\/module loader|Child-process API/);
 });
 test("traces a malicious --require preload even when the entrypoint is harmless", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node --require=./scripts/migrate.cjs scripts/safe.mjs\n",
     "scripts/migrate.cjs": "require('node:child_process').spawnSync('supabase', ['link']);\n",
     "scripts/safe.mjs": "export {};\n",
-  }, /Child-process module|Child-process API/);
+  }, /Child-process\/module loader|Child-process API/);
 });
 test("traces preloads supplied through NODE_OPTIONS environment", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    env:\n      NODE_OPTIONS: '--import=./scripts/migrate.mjs'\n    steps:\n      - run: node scripts/safe.mjs\n",
     "scripts/migrate.mjs": "import 'node:child_process';\n",
     "scripts/safe.mjs": "export {};\n",
-  }, /Child-process module/);
+  }, /Child-process\/module loader/);
 });
 test("traces NODE_OPTIONS shell assignments before the Node entrypoint", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: NODE_OPTIONS=--require=./scripts/migrate.cjs node scripts/safe.mjs\n",
     "scripts/migrate.cjs": "require('node:child_process').spawnSync('supabase', ['db','push']);\n",
     "scripts/safe.mjs": "export {};\n",
-  }, /Child-process module|Child-process API/);
+  }, /Child-process\/module loader|Child-process API/);
 });
 test("rejects direct and computed process.execve", () => {
   for (const source of [
