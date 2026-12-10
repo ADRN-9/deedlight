@@ -77,11 +77,13 @@ for (const name of names) {
       "public." + name + " must retain SECURITY DEFINER and fixed search_path");
   }
 }
-assert(/revoke all privileges[\s\S]*?on function public\.record_resend_provider_event/i.test(migrations[0].source)
-  && /grant execute[\s\S]*?on function public\.record_resend_provider_event[\s\S]*?to service_role/i.test(migrations[0].source),
+const migration024 = migrations.find(item => item.path.includes("202612050024")).source;
+const migration025 = migrations.find(item => item.path.includes("202612050025")).source;
+assert(/revoke all privileges[\s\S]*?on function public\.record_resend_provider_event/i.test(migration024)
+  && /grant execute[\s\S]*?on function public\.record_resend_provider_event[\s\S]*?to service_role/i.test(migration024),
   "provider webhook RPC service-role-only ACL missing");
-assert(/revoke all privileges[\s\S]*?on table public\.delivery_provider_events/i.test(migrations[0].source)
-  && /revoke all privileges[\s\S]*?on table public\.delivery_runtime_control/i.test(migrations[1].source),
+assert(/revoke all privileges[\s\S]*?on table public\.delivery_provider_events/i.test(migration024)
+  && /revoke all privileges[\s\S]*?on table public\.delivery_runtime_control/i.test(migration025),
   "private provider/runtime tables privilege revocation missing");
 
 if (errors.length) {
