@@ -436,7 +436,7 @@ function inspectUse(root, spec, workflows, actions, scripts, packageScripts) {
   const action = yamlFile(manifest);
   inspectEnv(action.env,manifest+" action env");
   if(action.runs)inspectEnv(action.runs.env,manifest+" action runtime env");
-  if (action.defaults && action.defaults.run && ((action.defaults.run.working-directory && ![".", "./"].includes(action.defaults.run.working-directory)) || (action.defaults.run.shell && !["bash", "sh"].includes(action.defaults.run.shell)))) fail("Unsupported local action run defaults in " + manifest);
+  if (action.defaults && action.defaults.run && ((action.defaults.run["working-directory"] && ![".", "./"].includes(action.defaults.run["working-directory"])) || (action.defaults.run.shell && !["bash", "sh"].includes(action.defaults.run.shell)))) fail("Unsupported local action run defaults in " + manifest);
   const using = action.runs && action.runs.using;
   if (using === "composite") inspectSteps(root, action.runs.steps, workflows, actions, scripts, packageScripts, manifest);
   else if (["node16", "node20", "node24"].includes(using)) {
@@ -448,7 +448,7 @@ function inspectSteps(root, steps, workflows, actions, scripts, packageScripts, 
   for (const step of steps) {
     if (!step || typeof step !== "object") fail("Malformed step in " + label);
     inspectEnv(step.env,label+" step env");
-    if (step.working-directory && step.working-directory !== "." && step.working-directory !== "./") fail("Non-root step working-directory is unsupported in " + label);
+    if (step["working-directory"] && step["working-directory"] !== "." && step["working-directory"] !== "./") fail("Non-root step working-directory is unsupported in " + label);
     if (step.uses) inspectUse(root, step.uses, workflows, actions, scripts, packageScripts);
     if (step.run !== undefined) {
       if (typeof step.run !== "string") fail("Non-literal run block in " + label);
@@ -462,13 +462,13 @@ function inspectWorkflow(root, file, workflows, actions, scripts, packageScripts
   workflows.add(file);
   const wf = yamlFile(file);
   inspectEnv(wf.env,file+" workflow env");
-  if (wf.defaults && wf.defaults.run && ((wf.defaults.run.working-directory && ![".", "./"].includes(wf.defaults.run.working-directory)) || (wf.defaults.run.shell && !["bash", "sh"].includes(wf.defaults.run.shell)))) fail("Unsupported workflow-level run defaults in " + file);
+  if (wf.defaults && wf.defaults.run && ((wf.defaults.run["working-directory"] && ![".", "./"].includes(wf.defaults.run["working-directory"])) || (wf.defaults.run.shell && !["bash", "sh"].includes(wf.defaults.run.shell)))) fail("Unsupported workflow-level run defaults in " + file);
   if (!wf.jobs || typeof wf.jobs !== "object") fail("Workflow has no jobs mapping: " + file);
   for (const [name, job] of Object.entries(wf.jobs)) {
     if (!job || typeof job !== "object" || Array.isArray(job)) fail("Malformed workflow job in " + file + ": " + name);
     inspectEnv(job.env,file+" job "+name+" env");
     if(job.services&&typeof job.services==="object")for(const [serviceName,service] of Object.entries(job.services))inspectEnv(service?.env,file+" job "+name+" service "+serviceName+" env");
-    if (job.defaults && job.defaults.run && ((job.defaults.run.working-directory && ![".", "./"].includes(job.defaults.run.working-directory)) || (job.defaults.run.shell && !["bash", "sh"].includes(job.defaults.run.shell)))) fail("Unsupported job-level run defaults in " + file + " job " + name);
+    if (job.defaults && job.defaults.run && ((job.defaults.run["working-directory"] && ![".", "./"].includes(job.defaults.run["working-directory"])) || (job.defaults.run.shell && !["bash", "sh"].includes(job.defaults.run.shell)))) fail("Unsupported job-level run defaults in " + file + " job " + name);
     if (job.uses) inspectUse(root, job.uses, workflows, actions, scripts, packageScripts);
     if (job.steps) inspectSteps(root, job.steps, workflows, actions, scripts, packageScripts, file + " job " + name);
   }

@@ -33,3 +33,16 @@ test("target categories remain unconditionally denied", async () => {
     assert.throws(() => executeMigration(target), error => error instanceof MigrationDeniedError && error.code === "MIGRATION_DENIED");
   }
 });
+
+const preload = readFileSync(new URL("./test-migration-deny-all-preload.cjs", import.meta.url), "utf8");
+const probe = readFileSync(new URL("./test-migration-deny-all-process-probe.mjs", import.meta.url), "utf8");
+test("process harness instruments imports, filesystem and environment before helper evaluation", () => {
+  assert.match(preload, /registerHooks/);
+  assert.match(preload, /moduleWatchUrls/);
+  assert.match(preload, /filesystemAttempts/);
+  assert.match(preload, /deleteProperty/);
+  assert.match(preload, /defineProperty/);
+  assert.match(probe, /test-migration-deny-all-process-import-fixture\.mjs/);
+  assert.match(probe, /DENY_ALL_FILESYSTEM_INSTRUMENTATION_INEFFECTIVE/);
+  assert.match(probe, /DENY_ALL_ENVIRONMENT_INSTRUMENTATION_INEFFECTIVE/);
+});
