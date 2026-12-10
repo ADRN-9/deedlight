@@ -55,6 +55,32 @@ The final `begin_delivery_transport` RPC is the authorization linearization poin
 
 The database transaction commit makes that send authorization irrevocable for that logical attempt. Consent revocation, suspension, or email changes that commit before the RPC obtains its locks are observed and cancel the attempt. Changes that commit after the authorization transaction commits do not retroactively revoke an already-authorized external request; the provider call uses the address captured at the linearization point. If the RPC reports an error or has an ambiguous commit outcome, the worker fails closed and does not call the provider.
 
+## Kill-switch guarantees and external egress boundary
+
+The database switch currently serializes **new database transport authorizations**. A begin_delivery_transport transaction that has not passed the switch-row lock observes a committed disable and returns paused; an authorization that acquired the switch-row share lock first is ordered before the administrative disable transaction.
+
+That is not a guarantee that no new external HTTP request can begin after the disable transaction commits. A worker may have committed transport authorization and persisted transport_started_at, then be paused before it invokes the provider client. The final worker-side switch read narrows this interval but cannot make the database commit and a later network request atomic. The persisted timestamp is an authorization/idempotency marker, not proof that the provider request has started.
+
+The current contract therefore distinguishes three facts:
+
+- **Database admission:** after disable commits, a new begin_delivery_transport authorization cannot pass the switch-row serialization point.
+- **External HTTP initiation:** an already-authorized but not-yet-started worker may still initiate its request after disable commits. Strict post-commit egress stopping is not proven.
+- **Already-started requests:** a request already accepted by the external transport cannot be recalled by the database switch and may finish or time out.
+
+### Proposed stricter admission-and-drain design (not implemented)
+
+If the required emergency guarantee is that no HTTP request may begin after disable is reported complete, the switch needs a separate linearizable egress admission boundary:
+
+1. Route every provider request through a single logical egress coordinator that owns the provider credential; workers must not retain a direct-send path.
+2. Admission and request initiation must be serialized by that coordinator against a generation/fencing token. A worker's stale pre-disable permit must be rejected at the actual egress boundary, not merely by another database read.
+3. Disable first closes admission and advances the generation, then drains every request already admitted or started. The disable operation reports **disabled/quiesced** only after no pre-disable permit can still start a request and all already-started requests have completed or reached a bounded terminal timeout.
+4. A worker crash or expired lease must not let a stale process send later; the egress boundary must validate fencing at initiation and reject expired generations.
+5. Preserve the distinction between closing admission and draining in audit evidence. A timeout or unknown egress outcome must remain visibly **draining/unknown**, not be reported as fully stopped.
+
+A deterministic test should hold one worker after permit issuance but before HTTP initiation, commit disable, and prove the stale permit cannot start a request; separately hold a request after actual initiation and prove disable waits for its completion while rejecting later admissions. Repeat with two workers, concurrent disable/enable transitions, worker crash/lease expiry, and a delayed stale worker. The request-start event must be recorded by the egress coordinator itself.
+
+This is a design proposal only. The existing switch semantics are not silently redefined, and no strict egress guarantee is claimed until the owner selects and accepts an implementation contract.
+
 ## Database transport-start outcomes
 
 The TypeScript boundary explicitly represents `started`, `cancelled`, and `failed`. A confirmed PostgreSQL `40P01` deadlock is retried once because PostgreSQL guarantees that transaction was rolled back. Other database/network errors are not blindly retried: their commit outcome may be ambiguous, so no provider call is made.

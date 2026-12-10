@@ -5103,32 +5103,65 @@ security definer
 set search_path = public, auth, pg_temp
 as $$
 declare
+  v_event_snapshot public.delivery_provider_events%rowtype;
   v_event public.delivery_provider_events%rowtype;
   v_user_id uuid;
+  v_revalidated_user_id uuid;
   v_reason text;
   v_soft_count integer;
   v_window_start timestamptz;
   v_now timestamptz;
 begin
-  select e.* into v_event
+  -- Discover the member lock without taking the event-row lock. Every writer
+  -- must acquire the member advisory lock before it can lock or insert an event.
+  select e.* into v_event_snapshot
   from public.delivery_provider_events e
-  where e.id = p_event_id
-  for update;
+  where e.id = p_event_id;
 
-  if not found or v_event.delivery_ledger_id is null then
+  if not found or v_event_snapshot.delivery_ledger_id is null then
     return false;
   end if;
 
   select dl.user_id into v_user_id
   from public.delivery_ledger dl
-  where dl.id = v_event.delivery_ledger_id
-    and dl.provider_result_id = v_event.provider_email_id;
+  where dl.id = v_event_snapshot.delivery_ledger_id
+    and dl.provider_result_id = v_event_snapshot.provider_email_id;
 
   if not found or v_user_id is null then
     return false;
   end if;
 
   perform pg_advisory_xact_lock(hashtextextended(v_user_id::text, 0));
+
+  -- Re-read after acquiring the member lock and only then lock the event row.
+  select e.* into v_event
+  from public.delivery_provider_events e
+  where e.id = p_event_id
+  for update;
+
+  if not found
+     or v_event.provider_event_id is distinct from v_event_snapshot.provider_event_id
+     or v_event.event_type is distinct from v_event_snapshot.event_type
+     or v_event.provider_email_id is distinct from v_event_snapshot.provider_email_id
+     or v_event.delivery_ledger_id is distinct from v_event_snapshot.delivery_ledger_id
+     or v_event.bounce_class is distinct from v_event_snapshot.bounce_class
+     or v_event.occurred_at is distinct from v_event_snapshot.occurred_at then
+    return false;
+  end if;
+
+  -- Revalidate the ledger-to-member and provider-ID binding after the row lock.
+  select dl.user_id into v_revalidated_user_id
+  from public.delivery_ledger dl
+  where dl.id = v_event.delivery_ledger_id
+    and dl.provider_result_id = v_event.provider_email_id;
+
+  if not found
+     or v_revalidated_user_id is distinct from v_user_id
+     or (v_event.recipient_user_id is not null
+         and v_event.recipient_user_id is distinct from v_user_id) then
+    return false;
+  end if;
+
   v_now := clock_timestamp();
 
   update public.delivery_provider_events
@@ -5211,7 +5244,6 @@ begin
   return false;
 end;
 $$;
-
 revoke all privileges
 on function public.apply_resend_provider_event_effects(uuid)
 from public, anon, authenticated, service_role;
@@ -5230,7 +5262,9 @@ begin
     return new;
   end if;
 
+  -- Match webhook ingestion's email -> member -> event-row lock order.
   perform pg_advisory_xact_lock(hashtextextended('resend-email:' || new.provider_result_id, 0));
+  perform pg_advisory_xact_lock(hashtextextended(new.user_id::text, 0));
 
   for v_event_id in
     update public.delivery_provider_events
@@ -5246,7 +5280,6 @@ begin
   return new;
 end;
 $$;
-
 revoke all privileges
 on function public.bind_pending_resend_provider_events()
 from public, anon, authenticated, service_role;
