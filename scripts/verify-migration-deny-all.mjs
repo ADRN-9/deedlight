@@ -3,9 +3,16 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseDocument } from "yaml";
 import { parse as parseJs } from "acorn";
+import ts from "typescript";
 
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CHILD_APIS = new Set(["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork", "execa", "execaSync", "crossSpawn"]);
+const FORBIDDEN_MODULES = new Set(["child_process", "module", "vm", "worker_threads", "execa", "cross-spawn", "shelljs", "zx", "tinyexec", "spawn-command"]);
+function isForbiddenModule(spec) {
+  const normalized = spec.startsWith("node:") ? spec.slice(5) : spec;
+  const packageName = normalized.startsWith("@") ? normalized.split("/").slice(0, 2).join("/") : normalized.split("/")[0];
+  return FORBIDDEN_MODULES.has(normalized) || FORBIDDEN_MODULES.has(packageName);
+}
 const ALLOWED = new Set(["npm", "npx", "node", "bash", "sh", "python", "python3", "ruby", "pwsh", "git", "test", "[", "set", "sudo", "apt-get", "psql", "pg_isready", "opennextjs-cloudflare", "wrangler", "tsc", "next", "echo", "printf", "mkdir", "cp", "mv", "rm", "cat", "grep", "sed", "awk", "sleep", "hostname", "uname"]);
 const FORBIDDEN = /(?:^|[/\s])(?:supabase|pg_dump|pg_restore|pg_ctl|pgcli|createdb|dropdb|dbmate|atlas|goose|sqitch|tern|migrate-mongo|mysql|mongosh|mongodump|flyway|liquibase)(?:$|[/\s])/i;
 const FORBIDDEN_DB = /(?:^|\s)(?:db\s+(?:push|reset|execute|diff|lint)|migration\s+(?:up|repair|run)|link)(?:$|\s)/i;
@@ -60,7 +67,7 @@ function resolveLocal(root, fromDir, spec, label) {
   if (!spec || /[$*?{}]/.test(spec)) fail("Dynamic local reference in " + label);
   const base = path.resolve(fromDir, spec);
   if (base !== root && !base.startsWith(root + path.sep)) fail("Local reference escapes repository in " + label);
-  const candidates = path.extname(base) ? [base] : [base, ...[".mjs", ".js", ".cjs", ".sh", ".bash", ".py", ".rb", ".ps1", ".cmd", ".bat"].map(e => base + e), path.join(base, "index.js"), path.join(base, "index.mjs")];
+  const candidates = path.extname(base) ? [base] : [base, ...[".mjs", ".js", ".cjs", ".mts", ".cts", ".ts", ".tsx", ".sh", ".bash", ".py", ".rb", ".ps1", ".cmd", ".bat"].map(e => base + e), path.join(base, "index.js"), path.join(base, "index.mjs")];
   for (const candidate of candidates) {
     try { return safeFile(root, path.relative(root, candidate), label); } catch {}
   }
@@ -86,27 +93,29 @@ function analyzeJs(root, file, visited) {
     if (["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration"].includes(node.type) && node.source) {
       const spec = node.source.value;
       if (typeof spec !== "string") fail("Non-static import in " + path.relative(root, file));
-      if (["child_process", "node:child_process", "module", "node:module", "vm", "node:vm", "worker_threads", "node:worker_threads", "execa", "cross-spawn", "shelljs", "zx", "tinyexec", "spawn-command"].includes(spec)) fail("Child-process/module loader import in " + path.relative(root, file));
-      if (spec.startsWith(".")) imports.push(spec);
+      if (isForbiddenModule(spec)) fail("Child-process/module loader import in " + path.relative(root, file));
+      if (spec.startsWith(".")) imports.push(path.resolve(path.dirname(file), spec));
+      else if (spec.startsWith("@/")) imports.push(path.resolve(root, spec.slice(2)));
     }
     if (node.type === "ImportExpression") {
       if (node.source.type !== "Literal" || typeof node.source.value !== "string") fail("Computed dynamic import in " + path.relative(root, file));
       const spec = node.source.value;
-      if (["child_process", "node:child_process", "module", "node:module", "vm", "node:vm", "worker_threads", "node:worker_threads", "execa", "cross-spawn", "shelljs", "zx", "tinyexec", "spawn-command"].includes(spec)) fail("Dynamic process/module import in " + path.relative(root, file));
-      if (spec.startsWith(".")) imports.push(spec);
+      if (isForbiddenModule(spec)) fail("Dynamic process/module import in " + path.relative(root, file));
+      if (spec.startsWith(".")) imports.push(path.resolve(path.dirname(file), spec));
+      else if (spec.startsWith("@/")) imports.push(path.resolve(root, spec.slice(2)));
     }
     if (node.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "require") {
       const arg = node.arguments[0];
       if (!arg || arg.type !== "Literal" || typeof arg.value !== "string") fail("Computed require() in " + path.relative(root, file));
-      if (["child_process", "node:child_process", "module", "node:module", "vm", "node:vm", "worker_threads", "node:worker_threads", "execa", "cross-spawn", "shelljs", "zx", "tinyexec", "spawn-command"].includes(arg.value)) fail("Child-process/module loader require in " + path.relative(root, file));
-      if (arg.value.startsWith(".")) imports.push(arg.value);
+      if (isForbiddenModule(arg.value)) fail("Child-process/module loader require in " + path.relative(root, file));
+      if (arg.value.startsWith(".")) imports.push(path.resolve(path.dirname(file), arg.value));
+      else if (arg.value.startsWith("@/")) imports.push(path.resolve(root, arg.value.slice(2)));
     }
     if (node.type === "Identifier" && node.name === "require" &&
         !(parent && parent.type === "CallExpression" && parent.callee === node)) fail("Aliased/dynamic require reference in " + path.relative(root, file));
     if (node.type === "MemberExpression") {
       const property = node.computed && node.property.type === "Literal" ? node.property.value : (!node.computed && node.property.type === "Identifier" ? node.property.name : "");
       if (["require", "binding", "dlopen", "mainModule"].includes(property)) fail("Indirect process/module loader API in " + path.relative(root, file));
-      if (CHILD_APIS.has(property)) fail("Child-process wrapper API " + property + " in " + path.relative(root, file));
       if (property === "eval") fail("Dynamic code execution API in " + path.relative(root, file));
       if (property === "getBuiltinModule") {
         const arg = parent && parent.type === "CallExpression" && parent.arguments[0];
@@ -125,12 +134,91 @@ function analyzeJs(root, file, visited) {
     if (node.type === "TaggedTemplateExpression" && node.tag.type === "Identifier" && ["$", "zx"].includes(node.tag.name)) fail("Shell template execution API in " + path.relative(root, file));
     if (node.type === "NewExpression" && node.callee.type === "Identifier" && ["Worker"].includes(node.callee.name)) fail("Worker execution API in " + path.relative(root, file));
   });
+  for (const spec of imports) analyzeScript(root, resolveLocal(root, root, spec, path.relative(root, file)), visited);
+}
+function analyzeTypeScript(root, file, visited) {
+  if (visited.has(file)) return;
+  visited.add(file);
+  const ext = path.extname(file).toLowerCase();
+  const kind = ext === ".tsx" ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, kind);
+  if (source.parseDiagnostics.length) fail("Cannot parse reachable TypeScript " + path.relative(root, file));
+  const imports = [];
+  function inspect(node) {
+    if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly) {
+      if (!ts.isStringLiteral(node.moduleSpecifier)) fail("Non-static TypeScript import in " + path.relative(root, file));
+      const spec = node.moduleSpecifier.text;
+      if (isForbiddenModule(spec)) fail("Child-process/module loader import in " + path.relative(root, file));
+      if (spec.startsWith(".")) imports.push(path.resolve(path.dirname(file), spec));
+      else if (spec.startsWith("@/")) imports.push(path.resolve(root, spec.slice(2)));
+    }
+    if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
+      if (!ts.isStringLiteral(node.moduleSpecifier)) fail("Non-static TypeScript export in " + path.relative(root, file));
+      const spec = node.moduleSpecifier.text;
+      if (isForbiddenModule(spec)) fail("Child-process/module loader export in " + path.relative(root, file));
+      if (spec.startsWith(".")) imports.push(path.resolve(path.dirname(file), spec));
+      else if (spec.startsWith("@/")) imports.push(path.resolve(root, spec.slice(2)));
+    }
+    if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      const expr = node.moduleReference.expression;
+      if (!expr || !ts.isStringLiteral(expr)) fail("Computed TypeScript import-equals in " + path.relative(root, file));
+      if (isForbiddenModule(expr.text)) fail("Child-process/module loader import-equals in " + path.relative(root, file));
+      if (expr.text.startsWith(".")) imports.push(path.resolve(path.dirname(file), expr.text));
+      else if (expr.text.startsWith("@/")) imports.push(path.resolve(root, expr.text.slice(2)));
+    }
+    if (ts.isCallExpression(node)) {
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const arg = node.arguments[0];
+        if (!arg || !ts.isStringLiteral(arg)) fail("Computed TypeScript dynamic import in " + path.relative(root, file));
+        if (isForbiddenModule(arg.text)) fail("Dynamic process/module import in " + path.relative(root, file));
+        if (arg.text.startsWith(".")) imports.push(path.resolve(path.dirname(file), arg.text));
+        else if (arg.text.startsWith("@/")) imports.push(path.resolve(root, arg.text.slice(2)));
+      }
+      if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
+        const arg = node.arguments[0];
+        if (!arg || !ts.isStringLiteral(arg)) fail("Computed TypeScript require() in " + path.relative(root, file));
+        if (isForbiddenModule(arg.text)) fail("Child-process/module loader require in " + path.relative(root, file));
+        if (arg.text.startsWith(".")) imports.push(path.resolve(path.dirname(file), arg.text));
+        else if (arg.text.startsWith("@/")) imports.push(path.resolve(root, arg.text.slice(2)));
+      }
+      if (ts.isIdentifier(node.expression) && CHILD_APIS.has(node.expression.text)) fail("Child-process API " + node.expression.text + " in " + path.relative(root, file));
+      if (ts.isIdentifier(node.expression) && ["eval", "Function"].includes(node.expression.text)) fail("Dynamic code execution in " + path.relative(root, file));
+      if (ts.isPropertyAccessExpression(node.expression)) {
+        const prop = node.expression.name.text;
+        if (["require", "binding", "dlopen", "mainModule"].includes(prop) || prop === "eval") fail("Indirect process execution API " + prop + " in " + path.relative(root, file));
+        if (prop === "getBuiltinModule") {
+          const arg = node.arguments[0];
+          if (!arg || !ts.isStringLiteral(arg) || /^(?:node:)?(?:child_process|module|vm|worker_threads)$/.test(arg.text)) fail("Dynamic/unsafe builtin module lookup in " + path.relative(root, file));
+        }
+      }
+    }
+    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && ["Function", "Worker"].includes(node.expression.text)) fail("Dynamic/worker execution in " + path.relative(root, file));
+    if (ts.isTaggedTemplateExpression(node) && ts.isIdentifier(node.tag) && ["$", "zx"].includes(node.tag.text)) fail("Shell template execution API in " + path.relative(root, file));
+    if (ts.isPropertyAccessExpression(node)) {
+      const prop = node.name.text;
+      if (["require", "binding", "dlopen", "mainModule"].includes(prop) ) fail("Indirect process execution API " + prop + " in " + path.relative(root, file));
+    }
+    if (ts.isElementAccessExpression(node) && node.argumentExpression && ts.isStringLiteral(node.argumentExpression)) {
+      const prop = node.argumentExpression.text;
+      if (["require", "binding", "dlopen", "mainModule"].includes(prop)) fail("Computed process/module loader API in " + path.relative(root, file));
+      if (prop === "getBuiltinModule") {
+        const arg = ts.isCallExpression(node.parent) ? node.parent.arguments[0] : null;
+        if (!arg || !ts.isStringLiteral(arg) || /^(?:node:)?(?:child_process|module|vm|worker_threads)$/.test(arg.text)) fail("Dynamic/unsafe builtin module lookup in " + path.relative(root, file));
+      }
+    }
+    if (ts.isIdentifier(node) && node.text === "require" &&
+        !(ts.isCallExpression(node.parent) && node.parent.expression === node)) fail("Aliased/dynamic require reference in " + path.relative(root, file));
+    ts.forEachChild(node, inspect);
+  }
+  inspect(source);
   for (const spec of imports) analyzeScript(root, resolveLocal(root, path.dirname(file), spec, path.relative(root, file)), visited);
 }
+
 function analyzeScript(root, file, visited) {
   if (visited.has(file)) return;
   const ext = path.extname(file).toLowerCase();
   if ([".mjs", ".js", ".cjs"].includes(ext)) return analyzeJs(root, file, visited);
+  if ([".ts", ".tsx", ".mts", ".cts"].includes(ext)) return analyzeTypeScript(root, file, visited);
   visited.add(file);
   const source = read(file);
   if ([".py", ".rb", ".ps1", ".cmd", ".bat"].includes(ext)) fail("Unsupported referenced script language (fail closed): " + path.relative(root, file));

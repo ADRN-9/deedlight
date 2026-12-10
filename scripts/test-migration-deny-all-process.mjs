@@ -4,7 +4,10 @@ import { readFileSync } from "node:fs";
 
 const helper = readFileSync(new URL("./migration-deny-all.mjs", import.meta.url), "utf8");
 test("source inspection: denial helper has no environment, filesystem, process or network dependencies", () => {
-  assert.doesNotMatch(helper, /process\.env|child_process|node:fs|node:net|node:http|node:https|fetch\s*\(|WebSocket|Deno\.Command|Bun\.spawn/);
+  assert.doesNotMatch(helper, /^\s*import\b/m);
+  assert.doesNotMatch(helper, /\brequire\s*\(|\bimport\s*\(/);
+  assert.doesNotMatch(helper, /process\.(?:env|getBuiltinModule|binding|mainModule|dlopen)\b/);
+  assert.doesNotMatch(helper, /\b(?:child_process|node:fs|node:net|node:http|node:https|node:tls|node:dns|undici|axios|got|fetch|WebSocket|Deno\.Command|Bun\.spawn)\b/i);
   assert.doesNotMatch(helper, /\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(/);
 });
 test("denies when independent authorization is absent", async () => {

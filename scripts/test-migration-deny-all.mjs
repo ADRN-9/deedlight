@@ -45,6 +45,31 @@ test("follows transitive local JavaScript imports", () => {
     "scripts/lib/runner.mjs": "const cp = await import('node:child_process'); cp.execFileSync('supabase', ['db','reset']);\n",
   }, /Child-process module|Dynamic process/);
 });
+test("follows TypeScript local imports through the configured @ root alias", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
+    "scripts/migrate.mjs": "import '@/scripts/lib/runner.ts';\n",
+    "scripts/lib/runner.ts": "import { spawnSync } from 'node:child_process';\nspawnSync('supabase', ['db', 'push']);\n",
+  }, /Child-process.module import|Child-process API/);
+});
+test("rejects process.getBuiltinModule access to child_process", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
+    "scripts/migrate.mjs": "process.getBuiltinModule('node:child_process').spawnSync('supabase', ['db','push']);\n",
+  }, /Dynamic\\/unsafe builtin module lookup|Process\\/module loader API/);
+});
+test("rejects third-party executable wrapper imports", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
+    "scripts/migrate.mjs": "import { execa } from 'execa/command';\nawait execa('supabase', ['db','push']);\n",
+  }, /Child-process\\/module loader import/);
+});
+test("fails closed on unsupported referenced interpreters", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: python scripts/migrate.py\n",
+    "scripts/migrate.py": "import subprocess\nsubprocess.run(['supabase','db','push'])\n",
+  }, /Unsupported referenced script language/);
+});
 test("follows local composite action manifests", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/migrate\n",
