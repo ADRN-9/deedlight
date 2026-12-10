@@ -7,18 +7,18 @@ Implementation acceptance: WITHHELD. D08/D09: unresolved.
 
 This candidate removes repository-controlled migration execution entry points:
 
-- Deletes the manually dispatchable \`.github/workflows/supabase-migrations.yml\`.
-- Removes \`supabase:link\`, \`supabase:push\`, and \`supabase:reset\` package scripts.
-- Adds an unconditional \`executeMigration()\` denial function. It accepts no authorization configuration and does not read caller input, environment variables, credentials, files, executable paths, or database state.
+- Deletes the manually dispatchable **.github/workflows/supabase-migrations.yml**.
+- Removes **supabase:link**, **supabase:push**, and **supabase:reset** package scripts.
+- Adds an unconditional **executeMigration()** denial function. It accepts no authorization configuration and does not read caller input, environment variables, credentials, files, executable paths, or database state.
 - Adds negative tests for absent authority, malformed/conflicting targets, caller overrides, and zero side-effect counters.
-- Adds a repository verifier that inventories every GitHub Actions workflow file and rejects known Supabase CLI migration commands and SQL-bundle execution references.
+- Adds a repository verifier that inventories every GitHub Actions workflow file and rejects known Supabase CLI migration commands, SQL-bundle execution references, and non-test SQL files invoked by psql.
 - Adds both checks to ordinary hosted PR validation; this does not authorize privileged CI or any migration.
 
 There is deliberately no positive authorization branch and no approved target.
 
 ## Manual SQL Editor risk
 
-\`supabase/run_in_sql_editor_all.sql\` is a manual SQL Editor bundle. It contains executable schema and data statements and does not pass through the GitHub workflow, package-script, or JavaScript denial boundary.
+**supabase/run_in_sql_editor_all.sql** is a manual SQL Editor bundle. It contains executable schema and data statements and does not pass through the GitHub workflow, package-script, or JavaScript denial boundary.
 
 The candidate adds a warning to the bundle, but a comment is not an enforcement mechanism. A person with SQL Editor access can still paste and execute it. Do not execute this bundle against Production, Preview, or any hosted project. No hosted database was contacted or changed for this candidate.
 
@@ -42,10 +42,8 @@ No independent authorization authority is provisioned. No caller-controlled vari
 
 Run in an isolated, non-privileged checkout:
 
-\`\`\`sh
-node scripts/verify-migration-deny-all.mjs
-node --test scripts/test-migration-deny-all.mjs
-\`\`\`
+    node scripts/verify-migration-deny-all.mjs
+    node --test scripts/test-migration-deny-all.mjs
 
 The expected negative-test counters are all zero:
 
