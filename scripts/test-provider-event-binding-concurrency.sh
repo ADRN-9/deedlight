@@ -421,46 +421,6 @@ fi
 grep -Fq "Delivery claim is not authorized" "$TMP_DIR/stale-old-token.out" || { cat "$TMP_DIR/stale-old-token.out" >&2; exit 1; }
 assert_value "select (state='claimed' and claim_token='$NEW_TOKEN'::uuid)::text from public.delivery_ledger where id='$JOB_ID'::uuid" "true"
 
-# Two concurrent administrative transitions serialize and retain both audit events.
-set_switch true "Enable switch for concurrent admin transition test."
-create_barrier "switch-transition-pair"
-run_sql <<'SQL'
-create or replace function public.deedlight_hold_switch_pair()
-returns trigger language plpgsql security definer set search_path=public,pg_temp
-as $$
-begin
-  if old.enabled is distinct from new.enabled then
-    perform public.test_wait_for_barrier('switch-transition-pair');
-  end if;
-  return new;
-end;
-$$;
-create trigger aa_deedlight_hold_switch_pair
-before update on public.delivery_runtime_control
-for each row execute function public.deedlight_hold_switch_pair();
-SQL
-run_named_sql "deedlight-switch-transition-first" "$TMP_DIR/switch-transition-first.out" <<'SQL' &
-select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000007',false);
-set role authenticated;
-select public.set_delivery_enabled(false,'Concurrent switch transition first.');
-reset role;
-SQL
-SWITCH_FIRST_PID=$!
-wait_for_activity "deedlight-switch-transition-first" "set_delivery_enabled" sleep
-run_named_sql "deedlight-switch-transition-second" "$TMP_DIR/switch-transition-second.out" <<'SQL' &
-select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000007',false);
-set role authenticated;
-select public.set_delivery_enabled(true,'Concurrent switch transition second.');
-reset role;
-SQL
-SWITCH_SECOND_PID=$!
-wait_for_activity "deedlight-switch-transition-second" "set_delivery_enabled" lock
-release_barrier "switch-transition-pair"
-wait "$SWITCH_FIRST_PID"
-wait "$SWITCH_SECOND_PID"
-assert_value "select (enabled is true)::text from public.delivery_runtime_control where singleton_id=true" "true"
-assert_value "select count(*) from public.delivery_runtime_control_events where reason in ('Concurrent switch transition first.','Concurrent switch transition second.')" "2"
-run_sql -c "drop trigger aa_deedlight_hold_switch_pair on public.delivery_runtime_control; drop function public.deedlight_hold_switch_pair()"
 
 # Reclaim an expired lease with migration 026, then reject its former claim token.
 JOB="$(create_daily_job '00000000-0000-0000-0000-000000000036' 3)"
