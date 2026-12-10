@@ -577,5 +577,5 @@ export function verifyRepository(repositoryRoot = DEFAULT_ROOT) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try { process.stdout.write("Migration deny-all repository boundary: PASS " + JSON.stringify(verifyRepository(process.argv[2] || DEFAULT_ROOT)) + "\n"); }
-  catch (e) { process.stderr.write("Migration deny-all repository boundary: FAIL " + e.message + "\n"); process.exitCode = 1; }
+  catch (e) { process.stderr.write("Migration deny-all repository boundary: FAIL " + e.message + "\n" + (e && e.stack ? e.stack + "\n" : "")); process.exitCode = 1; }
 }
