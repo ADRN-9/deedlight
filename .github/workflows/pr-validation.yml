@@ -57,7 +57,17 @@ jobs:
         run: node scripts/verify-migration-deny-all.mjs
 
       - name: Migration deny-all negative behavior
-        run: node --test scripts/test-migration-deny-all.mjs
+        run: node --test scripts/test-migration-deny-all.mjs scripts/test-migration-deny-all-process.mjs
+
+      - name: Migration deny-all isolated process probe
+        run: >-
+          node --permission
+          --allow-fs-read=scripts/migration-deny-all.mjs
+          --allow-fs-read=scripts/test-migration-deny-all-preload.cjs
+          --allow-fs-read=scripts/test-migration-deny-all-process-probe.mjs
+          --allow-fs-read=scripts/migration-deny-all-process-baseline.mjs
+          --import=./scripts/test-migration-deny-all-preload.cjs
+          scripts/test-migration-deny-all-process-probe.mjs
 
       - name: Sprint 12.1 security assertions
         run: node scripts/verify-sprint12-1-security.mjs

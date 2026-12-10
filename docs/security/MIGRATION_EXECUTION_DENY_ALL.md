@@ -3,60 +3,57 @@
 **Status:** DENY-ALL. Approved-target allowlist: EMPTY. Production: NO-GO.
 Implementation acceptance: WITHHELD. D08/D09: unresolved.
 
-## Current enforcement
+## Repository execution-path verifier
 
-This candidate removes repository-controlled migration execution entry points:
+The verifier parses workflow/action YAML into structured data and follows checked-in workflows, local reusable workflow references, local composite action manifests and nested steps, local Node scripts invoked by workflow/action shell commands, static relative JavaScript imports/re-exports/literal require calls transitively, and static npm run aliases from every package script. Local shell, Python, Ruby, and PowerShell wrappers are inspected when referenced.
 
-- Deletes the manually dispatchable **.github/workflows/supabase-migrations.yml**.
-- Removes **supabase:link**, **supabase:push**, and **supabase:reset** package scripts.
-- Adds an unconditional **executeMigration()** denial function. It accepts no authorization configuration and does not read caller input, environment variables, credentials, files, executable paths, or database state.
-- Adds negative tests for absent authority, malformed/conflicting targets, caller overrides, and zero side-effect counters.
-- Adds a repository verifier that inventories every GitHub Actions workflow file and rejects known Supabase CLI migration commands, SQL-bundle execution references, and non-test SQL files invoked by psql.
-- Adds both checks to ordinary hosted PR validation; this does not authorize privileged CI or any migration.
+JavaScript is parsed with Acorn. Imports of child_process/module loaders, computed require/import expressions, direct child-process APIs, dynamic code evaluation, and alternate runtime process launch APIs are rejected in reachable scripts.
 
-There is deliberately no positive authorization branch and no approved target.
+The supported shell subset is intentionally narrow: literal executable positions, simple assignments, line continuations, common wrappers, local interpreter script paths, npm aliases, and explicit disposable psql test files. Dynamic executable positions, eval, shell command substitution, backticks, bash -c, functions, aliases, traps, unsupported shells, unknown executables, unresolved local references, unsupported YAML, and ambiguous interpreter invocations fail closed.
 
-## Manual SQL Editor risk
+The exact Reviewer Cycle 747 adversarial shape is a negative fixture: workflow invokes node scripts/migrate.mjs; that script imports node:child_process and calls spawnSync('supabase', ['db','push']). The verifier rejects the reachable child-process import.
 
-**supabase/run_in_sql_editor_all.sql** is a manual SQL Editor bundle. It contains executable schema and data statements and does not pass through the GitHub workflow, package-script, or JavaScript denial boundary.
+### Static-analysis limits
 
-The candidate adds a warning to the bundle, but a comment is not an enforcement mechanism. A person with SQL Editor access can still paste and execute it. Do not execute this bundle against Production, Preview, or any hosted project. No hosted database was contacted or changed for this candidate.
+This is not a complete shell, JavaScript, YAML, or program-semantics proof. It does not resolve remote third-party Actions, remote reusable workflows, downloaded artifacts, generated scripts, opaque package binaries, native addons, Docker images, hosted control planes, or commands assembled outside the supported syntax. Remote actions currently used by CI are not fetched or semantically audited here. Unsupported constructs in checked local execution paths fail closed, but unreferenced or externally supplied execution surfaces require separate inventory and controls.
 
-Any future manual SQL process requires a separately authorized target, independently verified project identity, explicit owner authorization, reviewed migration-history reconciliation, and evidence of the exact SQL bytes and execution outcome. Those prerequisites are not satisfied.
+## Side-effect evidence
 
-## Execution integrity
+The denial helper remains unconditional and has no positive authorization branch. The prior injected-object counters were removed as purported system-wide evidence.
 
-No migration executable is resolved or launched while DENY-ALL remains in force. Consequently there is no PATH lookup, CLI version probe, credential read, subprocess, network connection, or database connection in the denial implementation.
+Evidence is distinguished as follows:
 
-This is stronger than selecting a CLI version and hoping authorization is correct: no migration execution capability is exposed by the candidate code.
+1. Source-inspection tests check for environment, filesystem, child-process, network, and alternate process-launch dependencies in the helper.
+2. A separate process probe runs under Node's permission model. Its preload traps process.env and common Node network entry points (net, tls, http, https, dns, and global fetch). Node permission mode denies child-process creation and filesystem writes; read access is limited to the helper and preload files.
 
-Executable pinning, trusted absolute path, signature/digest verification, minimal subprocess environment, symlink defenses, and filesystem race protection remain mandatory design gates before any future executor can be considered. They are not claimed as implemented by this deny-only candidate.
+This is process-level evidence for the instrumented Node APIs and Node permission model, not a kernel network namespace or system-wide syscall audit. Native addons, raw sockets outside the patched APIs, other runtimes, and external process supervisors are not covered.
 
-## Scope and limitations
+## SQL Editor boundary
 
-The repository verifier covers package scripts and checked-in GitHub Actions workflow files. It is not an operating-system sandbox. A user with shell access can independently install or invoke a Supabase CLI outside the repository, and an authorized SQL Editor user can manually execute SQL. External automation not represented in this repository is also outside this scan.
+supabase/run_in_sql_editor_all.sql remains executable by an appropriately privileged SQL Editor user. The JavaScript helper is ordinary repository code and is not invoked by Supabase's hosted SQL Editor. Repository comments, workflow deletion, package-script removal, and the helper cannot intercept SQL pasted into the provider console.
 
-No independent authorization authority is provisioned. No caller-controlled variable, repository file, branch name, environment value, or CLI argument may grant authority.
+No safe repository-only SQL guard can technically prevent an authorized SQL Editor user from executing the bundle without changing hosted database privileges or adding an independent external approval/control plane. The operational boundary is outside this repository: independently verified project identity, least-privilege SQL Editor access, separate owner authorization, controlled change windows, immutable audit records, and provider-side administrative controls. No hosted SQL was run or modified.
 
-## Acceptance tests
+## Existing CI failures: run 48487732289
 
-Run in an isolated, non-privileged checkout:
+The previous exact-head workflow failure remains separate:
 
-    node scripts/verify-migration-deny-all.mjs
-    node --test scripts/test-migration-deny-all.mjs
+- Dependency audit: 25 findings (14 moderate, 8 high, 3 critical). This candidate does not change dependencies or lower the threshold. Remediation requires a fresh advisory report with IDs, dependency paths, fix availability, and breaking-change analysis; update only affected direct/transitive dependencies; regenerate and review the lockfile. Do not use npm audit fix --force.
+- Gentle-delivery disposable PostgreSQL suite: scripts/test-gentle-delivery-transport.sql:96 failed with Delivery claim is not authorized. in authorize_delivery_job(uuid, uuid) behavior. Proposed investigation: inspect the exact SQL fixture and prerequisite migrations in disposable PostgreSQL 16; verify job state, claim token, expiry, and transaction order at the failing assertion; compare helper authorization semantics with expected token; add narrow positive and negative SQL cases; rerun only the disposable suite before broader CI.
 
-The expected negative-test counters are all zero:
+No CI was dispatched for this candidate. Both failures remain unresolved; the old run is not evidence about this candidate.
 
-- credential reads
-- executable probes
-- subprocess launches
-- database connections
-- database mutations
+## Validation
 
-The tests establish behavior of the denial stub and repository inventory. They do not establish OS-level prevention of external CLI use, SQL Editor enforcement, target identity for a future executor, or Production migration safety.
+Run:
+- node scripts/verify-migration-deny-all.mjs
+- node --test scripts/test-migration-deny-all.mjs scripts/test-migration-deny-all-process.mjs
+- node --permission --allow-fs-read=scripts/migration-deny-all.mjs --allow-fs-read=scripts/test-migration-deny-all-preload.cjs --allow-fs-read=scripts/test-migration-deny-all-process-probe.mjs --allow-fs-read=scripts/migration-deny-all-process-baseline.mjs --import=./scripts/test-migration-deny-all-preload.cjs scripts/test-migration-deny-all-process-probe.mjs
 
-## Future authorization prerequisites
+The final command is a dedicated process-level probe, not an OS-wide syscall audit.
 
-Before a future proposal can replace DENY-ALL, it must supply independently governed authorization outside candidate-repository control, verified target identity, complete entry-point inventory, executable integrity and race protection, explicit minimal subprocess environment, disposable PostgreSQL/Auth preflight, and end-to-end zero-side-effect denial evidence. The approved-target allowlist must remain empty until a separate owner decision backed by independent authority evidence.
+## Authorization and residual SQL risk
 
-D08 and D09 remain separate unresolved architecture decisions. This document does not select an authority, KMS, signing provider, or funding path.
+The SQL bundle warning is not enforcement. A person with sufficient SQL Editor permission can execute it regardless of repository state. Any future manual execution requires a separately approved process and provider-side access controls.
+
+No independent authorization authority is provisioned. No caller-controlled variable, repository file, branch name, environment value, or CLI argument may grant authority. The allowlist remains empty. D08 and D09 remain unresolved and are not selected by this candidate.

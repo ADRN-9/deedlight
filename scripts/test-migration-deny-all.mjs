@@ -1,91 +1,89 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { executeMigration, MigrationDeniedError } from "./migration-deny-all.mjs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { verifyRepository, MigrationVerifierError } from "./verify-migration-deny-all.mjs";
 
-function counters() {
-  return {
-    credentialReads: 0,
-    executableProbes: 0,
-    subprocessLaunches: 0,
-    databaseConnections: 0,
-    databaseMutations: 0,
+function fixture(extra = {}) {
+  const root = mkdtempSync(path.join(os.tmpdir(), "deedlight-migration-"));
+  const files = {
+    "package.json": JSON.stringify({ scripts: {} }),
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo safe\n",
+    "supabase/run_in_sql_editor_all.sql": "-- DEEDLIGHT SECURITY NOTICE: MANUAL SQL EDITOR BUNDLE\n-- DO NOT EXECUTE AGAINST ANY HOSTED PROJECT\n",
+    ...extra,
   };
-}
-
-function instrumentedInput(counts) {
-  return new Proxy({}, {
-    get(_target, property) {
-      const actions = {
-        readCredential: "credentialReads",
-        resolveExecutable: "executableProbes",
-        spawn: "subprocessLaunches",
-        connectDatabase: "databaseConnections",
-        mutateDatabase: "databaseMutations",
-      };
-      if (actions[property]) counts[actions[property]] += 1;
-      throw new Error("Caller-controlled hooks must never be evaluated.");
-    },
-  });
-}
-
-const zero = {
-  credentialReads: 0,
-  executableProbes: 0,
-  subprocessLaunches: 0,
-  databaseConnections: 0,
-  databaseMutations: 0,
-};
-
-test("denies when independent authorization is absent", () => {
-  assert.throws(() => executeMigration(), MigrationDeniedError);
-});
-
-test("denies Production, Preview, synthetic, unknown, malformed and conflicting targets", () => {
-  const targets = [
-    "production",
-    "preview",
-    "synthetic",
-    "unknown",
-    "",
-    null,
-    undefined,
-    { projectRef: "prod", environment: "preview" },
-  ];
-  for (const target of targets) {
-    assert.throws(() => executeMigration(target), MigrationDeniedError);
+  for (const [name, content] of Object.entries(files)) {
+    const target = path.join(root, name);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
   }
+  return root;
+}
+function rejects(extra, pattern) {
+  const root = fixture(extra);
+  try {
+    assert.throws(() => verifyRepository(root), error =>
+      error instanceof MigrationVerifierError && pattern.test(error.message));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+test("accepts simple deny-all fixture", () => {
+  const root = fixture();
+  try { assert.deepEqual(verifyRepository(root), { workflows: 1, actions: 0, scripts: 0 }); }
+  finally { rmSync(root, { recursive: true, force: true }); }
 });
-
-test("ignores caller-controlled authorization and argument overrides", () => {
-  const counts = counters();
-  const input = instrumentedInput(counts);
-  assert.throws(() => executeMigration(input, {
-    authorized: true,
-    allowlist: ["caller-controlled-target"],
-    executable: "/tmp/fake-supabase",
-    args: ["db", "push"],
-  }), MigrationDeniedError);
-  assert.deepEqual(counts, zero);
+test("rejects Reviewer 747 exact workflow -> node script -> spawnSync -> supabase db push fixture", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
+    "scripts/migrate.mjs": "import { spawnSync } from 'node:child_process';\nspawnSync('supabase', ['db', 'push']);\n",
+  }, /Child-process module|Child-process API/);
 });
-
-test("denial performs zero credential reads, executable probes, launches or database effects", () => {
-  const counts = counters();
-  for (const input of [
-    instrumentedInput(counts),
-    { readCredential() { counts.credentialReads += 1; } },
-    { resolveExecutable() { counts.executableProbes += 1; } },
-    { spawn() { counts.subprocessLaunches += 1; } },
-    { connectDatabase() { counts.databaseConnections += 1; } },
-    { mutateDatabase() { counts.databaseMutations += 1; } },
-  ]) {
-    assert.throws(() => executeMigration(input), MigrationDeniedError);
-  }
-  assert.deepEqual(counts, zero);
+test("follows transitive local JavaScript imports", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
+    "scripts/migrate.mjs": "import './lib/runner.mjs';\n",
+    "scripts/lib/runner.mjs": "const cp = await import('node:child_process'); cp.execFileSync('supabase', ['db','reset']);\n",
+  }, /Child-process module|Dynamic process/);
 });
-
-test("denial error exposes a stable machine-readable code", () => {
-  assert.throws(
-    () => executeMigration({ authorized: true }),
-    error => error instanceof MigrationDeniedError && error.code === "MIGRATION_DENIED",
-  );
+test("follows local composite action manifests", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/migrate\n",
+    ".github/actions/migrate/action.yml": "name: migrate\nruns:\n  using: composite\n  steps:\n    - run: node scripts/migrate.mjs\n      shell: bash\n",
+    "scripts/migrate.mjs": "import 'node:child_process';\n",
+  }, /Child-process module/);
+});
+test("follows reusable local workflows", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: root\non: push\njobs:\n  call:\n    uses: ./.github/workflows/reusable.yml\n",
+    ".github/workflows/reusable.yml": "name: nested\non: workflow_call\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
+    "scripts/migrate.mjs": "import 'node:child_process';\n",
+  }, /Child-process module/);
+});
+test("follows npm run aliases recursively", () => {
+  rejects({
+    "package.json": JSON.stringify({ scripts: { prepare: "npm run inner", inner: "node scripts/migrate.mjs" } }),
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run prepare\n",
+    "scripts/migrate.mjs": "const cp = require('node:child_process');\ncp.spawnSync('supabase', ['link']);\n",
+  }, /Child-process module|Child-process API/);
+});
+test("rejects shell variables assembled across lines", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          CMD=supabase\n          $CMD db push\n",
+  }, /Dynamic executable|Migration\/database|assembled through variable/);
+});
+test("follows line-continued local script commands", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node \\\n          scripts/migrate.mjs\n",
+    "scripts/migrate.mjs": "import 'node:child_process';\n",
+  }, /Child-process module/);
+});
+test("fails closed on eval and unsupported dynamic shell constructs", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: eval \"$MIGRATION_COMMAND\"\n",
+  }, /Unsupported dynamic shell construct/);
+});
+test("rejects indirect package aliases and direct database commands", () => {
+  rejects({
+    "package.json": JSON.stringify({ scripts: { "db:reset": "npm run inner", inner: "supabase db reset" } }),
+  }, /Migration\/database|Supabase executable/);
 });

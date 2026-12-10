@@ -30,6 +30,8 @@
     "eslint-config-next": "latest",
     "tailwindcss": "latest",
     "typescript": "latest",
-    "wrangler": "latest"
+    "wrangler": "latest",
+    "acorn": "8.17.0",
+    "yaml": "2.9.0"
   }
 }
