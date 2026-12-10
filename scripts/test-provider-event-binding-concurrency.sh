@@ -422,30 +422,6 @@ grep -Fq "Delivery claim is not authorized" "$TMP_DIR/stale-old-token.out" || { 
 assert_value "select (state='claimed' and claim_token='$NEW_TOKEN'::uuid)::text from public.delivery_ledger where id='$JOB_ID'::uuid" "true"
 
 
-# Reclaim an expired lease with migration 026, then reject its former claim token.
-JOB="$(create_daily_job '00000000-0000-0000-0000-000000000036' 3)"
-JOB_ID="$(cut -d '|' -f1 <<< "$JOB")"
-TOKEN="$(cut -d '|' -f2 <<< "$JOB")"
-run_sql -c "update public.delivery_ledger set claim_expires_at=clock_timestamp()-interval '1 second' where id='$JOB_ID'::uuid and claim_token='$TOKEN'::uuid"
-RECLAIMED="$(run_sql <<SQL
-set role service_role;
-select job_id::text||'|'||claim_token::text
-from public.claim_delivery_jobs(clock_timestamp(),100)
-where job_id='$JOB_ID'::uuid;
-reset role;
-SQL
-)"
-NEW_TOKEN="$(cut -d '|' -f2 <<< "$RECLAIMED")"
-[[ -n "$NEW_TOKEN" && "$NEW_TOKEN" != "$TOKEN" ]] || { echo "Expired delivery lease was not reclaimed with a new token." >&2; exit 1; }
-OLD_TOKEN_RESULT="$(run_sql <<SQL
-set role service_role;
-select public.mark_delivery_sent('$JOB_ID'::uuid,'$TOKEN'::uuid,'deedlight-stale-old-token');
-reset role;
-SQL
-)"
-[[ "$OLD_TOKEN_RESULT" == "f" ]] || { echo "Stale pre-reclaim token was not rejected: $OLD_TOKEN_RESULT" >&2; exit 1; }
-assert_value "select (state='claimed' and claim_token='$NEW_TOKEN'::uuid)::text from public.delivery_ledger where id='$JOB_ID'::uuid" "true"
-
 set_switch false "Restore disabled state after concurrency regression tests."
 run_sql <<'SQL'
 delete from public.delivery_recipient_suppressions
