@@ -47,7 +47,8 @@ expect(processor.includes("await isEnabled()"), "processor must fail closed on t
 expect(processor.includes("isEnabled = async () => false"), "a missing switch callback must fail closed");
 expect(processor.includes("beginTransport is the dispatch linearization point"), "the final authorization boundary must be explicit");
 expect(!processor.includes("Re-read the global switch after atomic authorization"), "no asynchronous switch check may remain between final authorization and provider invocation");
-expect(processor.includes("gateway.releaseClaim(job, !transportStart.transportStartedPreviously)"), "pre-send pause must preserve only prior idempotency markers");
+expect(processor.includes("await gateway.releaseClaim(job, false)"), "preflight pause must preserve any prior idempotency marker");
+expect(processor.includes('if (transportStart.outcome === "paused") return "paused"'), "final database authorization must own the pause transition and marker accounting");
 expect(processor.includes("return requeued ? \"retried\" : \"failed\""), "SQL retry false must count as terminal failure");
 expect(scheduler.includes("await runtime.isDeliveryEnabled()"), "scheduler must check the durable switch before enqueuing");
 expect(scheduler.includes("processClaimedDeliveryBatch"), "scheduler must use the guarded per-job batch processor");
