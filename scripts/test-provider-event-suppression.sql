@@ -1,4 +1,5 @@
 \set ON_ERROR_STOP on
+\ir test-disposable-database-preflight.sql
 
 do $provider_event_privileges$
 begin

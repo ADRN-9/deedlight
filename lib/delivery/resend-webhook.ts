@@ -10,6 +10,7 @@ export type ResendProviderEvent = {
   recipientEmail: string;
   bounceClass: "hard" | "soft" | null;
   occurredAt: string;
+  deliveryLedgerId: string | null;
 };
 
 const MAX_CLOCK_SKEW_SECONDS = 5 * 60;
@@ -164,6 +165,19 @@ export function parseResendProviderEvent(
     data.email_id.length > 255
   ) throw new Error("Webhook provider email ID is invalid.");
 
+  let deliveryLedgerId: string | null = null;
+  if (data.tags !== undefined && data.tags !== null) {
+    if (!isRecord(data.tags)) throw new Error("Webhook tags are invalid.");
+    const taggedLedgerId = data.tags.deedlight_ledger_id;
+    if (taggedLedgerId !== undefined) {
+      if (
+        typeof taggedLedgerId !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taggedLedgerId)
+      ) throw new Error("Webhook delivery ledger tag is invalid.");
+      deliveryLedgerId = taggedLedgerId.toLowerCase();
+    }
+  }
+
   const occurredAt = typeof parsed.created_at === "string"
     ? new Date(parsed.created_at)
     : new Date(Number.NaN);
@@ -189,6 +203,7 @@ export function parseResendProviderEvent(
     recipientEmail: recipients[0].trim().toLowerCase(),
     bounceClass,
     occurredAt: occurredAt.toISOString(),
+    deliveryLedgerId,
   };
 }
 

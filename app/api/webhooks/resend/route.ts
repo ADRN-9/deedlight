@@ -26,13 +26,14 @@ export async function POST(request: Request): Promise<Response> {
         },
       });
 
-      const { data, error } = await client.rpc("record_resend_provider_event", {
+      const { data, error } = await client.rpc("record_resend_provider_event_correlated", {
         p_provider_event_id: event.eventId,
         p_event_type: event.eventType,
         p_provider_email_id: event.providerEmailId,
         p_recipient_email: event.recipientEmail,
         p_bounce_class: event.bounceClass,
         p_occurred_at: event.occurredAt,
+        p_delivery_ledger_id: event.deliveryLedgerId,
       });
       if (error) {
         console.error("Resend provider event persistence failed", { eventId: event.eventId });

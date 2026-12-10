@@ -154,6 +154,24 @@ test("provider complaint is represented as a distinct event without storing its 
   assert.equal("rawPayload" in (event ?? {}), false);
 });
 
+test("signed Resend ledger tags are parsed as canonical delivery UUIDs", () => {
+  const ledgerId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const event = parseResendProviderEvent("evt_tagged", payload("email.complained", {
+    tags: { deedlight_ledger_id: ledgerId.toUpperCase() },
+  }));
+  assert.equal(event?.deliveryLedgerId, ledgerId);
+  assert.equal(parseResendProviderEvent("evt_untagged", payload("email.delivered"))?.deliveryLedgerId, null);
+});
+
+test("malformed DeedLight ledger tags fail closed", () => {
+  assert.throws(() => parseResendProviderEvent("evt_bad_tag", payload("email.complained", {
+    tags: { deedlight_ledger_id: "not-a-uuid" },
+  })));
+  assert.throws(() => parseResendProviderEvent("evt_bad_tags", payload("email.complained", {
+    tags: [],
+  })));
+});
+
 test("delivered and delayed events never become bounce suppressions", () => {
   for (const type of ["email.delivered", "email.delivery_delayed"]) {
     const event = parseResendProviderEvent(`evt_${type}`, payload(type));
@@ -274,7 +292,9 @@ test("HTTP webhook route rejects invalid and stale signatures without persistenc
 });
 
 test("HTTP webhook route persists only a verified event", async () => {
-  const body = payload("email.complained");
+  const body = payload("email.complained", {
+    tags: { deedlight_ledger_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+  });
   const headers = await signedHeaders(body);
   const recorded = [];
   const handler = createResendWebhookHandler({
@@ -294,6 +314,7 @@ test("HTTP webhook route persists only a verified event", async () => {
   assert.equal(response.status, 200);
   assert.equal(recorded.length, 1);
   assert.equal(recorded[0].eventId, headers.id);
+  assert.equal(recorded[0].deliveryLedgerId, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
 });
 
 test("HTTP webhook route fails closed when persistence is unavailable", async () => {

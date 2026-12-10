@@ -1,3 +1,5 @@
+\set ON_ERROR_STOP on
+\ir test-disposable-database-preflight.sql
 -- Disposable PostgreSQL acceptance for the global delivery kill switch.
 do $kill_switch_initial_state$
 begin
@@ -31,6 +33,10 @@ do $kill_switch_privileges$
 begin
   if not (select relrowsecurity from pg_class where oid='public.delivery_runtime_control'::regclass) then
     raise exception 'Delivery runtime control must have RLS enabled.';
+  end if;
+
+  if pg_get_functiondef('public.delivery_is_enabled()'::regprocedure) not ilike '%for share%' then
+    raise exception 'Final dispatch authorization must hold a shared lock against switch updates.';
   end if;
 
   if has_table_privilege('anon','public.delivery_runtime_control','SELECT')
@@ -117,8 +123,8 @@ begin
 
   perform public.set_delivery_enabled(true, 'Disposable kill-switch transition acceptance.');
 
-  -- If the switch changes after atomic authorization but before the provider
-  -- call, the worker can release the claim and clear a newly-created marker.
+  -- A successful final authorization is the dispatch linearization point.
+  -- A later switch disable cannot recall that already-authorized request.
   insert into public.delivery_ledger (user_id,kind,delivery_key,scheduled_for)
   values (v_user_id,'weekly_newsletter','weekly:2027-01-11','2000-01-01T00:00:00Z'::timestamptz)
   returning id into v_job_id;
@@ -128,21 +134,34 @@ begin
   where c.job_id = v_job_id;
 
   v_result := public.begin_delivery_transport(v_job_id,v_token);
+  v_started_at := (v_result->>'transport_started_at')::timestamptz;
   if v_result->>'outcome' is distinct from 'started'
-     or v_result->>'transport_started_previously' is distinct from 'false' then
-    raise exception 'First transport start did not identify a new marker: %.', v_result;
+     or v_result->>'transport_started_previously' is distinct from 'false'
+     or v_started_at is null then
+    raise exception 'Final dispatch authorization did not establish a new marker: %.', v_result;
   end if;
 
   perform public.set_delivery_enabled(false, 'Disposable kill-switch transition acceptance.');
-  perform public.release_delivery_claim(v_job_id,v_token,true);
 
+  if public.delivery_is_enabled() is not false
+     or not exists (
+       select 1 from public.delivery_ledger
+       where id=v_job_id and state='claimed' and claim_token=v_token
+         and transport_started_at=v_started_at
+     ) then
+    raise exception 'A later switch disable incorrectly revoked an already-authorized dispatch.';
+  end if;
+
+  -- Test cleanup only: return the fixture to the queue while preserving the
+  -- marker that prevents a duplicate after an ambiguous provider outcome.
+  perform public.release_delivery_claim(v_job_id,v_token,false);
   if not exists (
     select 1 from public.delivery_ledger
     where id=v_job_id and state='queued' and attempt_count=0
       and claim_token is null and claim_expires_at is null
-      and transport_started_at is null
+      and transport_started_at=v_started_at
   ) then
-    raise exception 'Pre-send disablement did not clear the unused transport marker.';
+    raise exception 'Dispatch cleanup lost the first-send idempotency marker.';
   end if;
 
   perform public.set_delivery_enabled(true, 'Disposable kill-switch transition acceptance.');

@@ -707,6 +707,88 @@ run_transport "deedlight-provider-transport-retry" "$transport_first_job" "$tran
 assert_outcome "$TMP_DIR/provider-transport-retry.out" "cancelled"
 run_sql -c "drop trigger deedlight_test_hold_provider_transport on public.delivery_ledger; drop function public.test_hold_provider_transport()"
 
+# The durable kill switch and final dispatch authorization serialize on one row.
+reset_member_state
+run_named_sql "deedlight-switch-enable-for-race" "$TMP_DIR/switch-enable-for-race.out" <<SQL
+select set_config('request.jwt.claim.sub','$ADMIN_ID',false);
+set role authenticated;
+select public.set_delivery_enabled(true,'Enable for deterministic dispatch-lock test');
+reset role;
+SQL
+IFS='|' read -r dispatch_job dispatch_token < <(create_claimed_job "2027-03-15")
+create_barrier "dispatch-switch-first"
+run_sql <<SQL
+create or replace function public.test_hold_dispatch_switch()
+returns trigger language plpgsql as \$trigger\$
+begin
+  if new.transport_started_at is distinct from old.transport_started_at then
+    perform public.test_wait_for_barrier('dispatch-switch-first');
+  end if;
+  return new;
+end;
+\$trigger\$;
+drop trigger if exists deedlight_test_hold_dispatch_switch on public.delivery_ledger;
+create trigger deedlight_test_hold_dispatch_switch before update of transport_started_at
+on public.delivery_ledger for each row execute function public.test_hold_dispatch_switch();
+SQL
+run_transport "deedlight-dispatch-switch-first" "$dispatch_job" "$dispatch_token" "$TMP_DIR/dispatch-switch-first.out" &
+dispatch_pid=$!
+wait_for_activity "deedlight-dispatch-switch-first" "begin_delivery_transport" active
+run_named_sql "deedlight-switch-disable-after-dispatch" "$TMP_DIR/switch-disable-after-dispatch.out" <<SQL &
+select set_config('request.jwt.claim.sub','$ADMIN_ID',false);
+set role authenticated;
+select public.set_delivery_enabled(false,'Disable waits behind final dispatch authorization');
+reset role;
+SQL
+switch_pid=$!
+wait_for_activity "deedlight-switch-disable-after-dispatch" "set_delivery_enabled" lock
+release_barrier "dispatch-switch-first"
+wait "$dispatch_pid"
+wait "$switch_pid"
+assert_outcome "$TMP_DIR/dispatch-switch-first.out" "started"
+[[ "$(run_sql -c "select public.delivery_is_enabled()::text")" == "false" ]] || {
+  echo "Switch disable did not commit after the already-authorized dispatch." >&2
+  exit 1
+}
+run_sql -c "drop trigger deedlight_test_hold_dispatch_switch on public.delivery_ledger; drop function public.test_hold_dispatch_switch()"
+
+IFS='|' read -r paused_job paused_token < <(create_claimed_job "2027-03-22")
+run_transport "deedlight-dispatch-after-switch-disable" "$paused_job" "$paused_token" "$TMP_DIR/dispatch-after-switch-disable.out"
+assert_outcome "$TMP_DIR/dispatch-after-switch-disable.out" "paused"
+
+# Reverse ordering: the disable transaction owns the control row first.
+run_named_sql "deedlight-switch-enable-before-reverse-race" "$TMP_DIR/switch-enable-before-reverse-race.out" <<SQL
+select set_config('request.jwt.claim.sub','$ADMIN_ID',false);
+set role authenticated;
+select public.set_delivery_enabled(true,'Enable before reverse dispatch-lock test');
+reset role;
+SQL
+IFS='|' read -r switch_first_job switch_first_token < <(create_claimed_job "2027-03-29")
+create_barrier "switch-disable-first"
+run_named_sql "deedlight-switch-disable-holder" "$TMP_DIR/switch-disable-holder.out" <<SQL &
+begin;
+select set_config('request.jwt.claim.sub','$ADMIN_ID',true);
+set local role authenticated;
+select public.set_delivery_enabled(false,'Disable owns the dispatch control row first');
+select public.test_wait_for_barrier('switch-disable-first');
+commit;
+SQL
+switch_holder_pid=$!
+wait_for_activity "deedlight-switch-disable-holder" "test_wait_for_barrier" active
+run_transport "deedlight-dispatch-after-switch-first" "$switch_first_job" "$switch_first_token" "$TMP_DIR/dispatch-after-switch-first.out" &
+switch_transport_pid=$!
+wait_for_activity "deedlight-dispatch-after-switch-first" "begin_delivery_transport" lock
+release_barrier "switch-disable-first"
+wait "$switch_holder_pid"
+wait "$switch_transport_pid"
+assert_outcome "$TMP_DIR/dispatch-after-switch-first.out" "paused"
+run_named_sql "deedlight-switch-restore-after-race" "$TMP_DIR/switch-restore-after-race.out" <<SQL
+select set_config('request.jwt.claim.sub','$ADMIN_ID',false);
+set role authenticated;
+select public.set_delivery_enabled(true,'Restore switch after deterministic dispatch-lock test');
+reset role;
+SQL
+
 # Every lease transition must sample clock_timestamp only after it acquires the ledger row lock.
 assert_expired_after_ledger_lock() {
   local label="$1" week="$2" function_name="$3"

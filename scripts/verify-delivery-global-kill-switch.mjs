@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const migration = read("supabase/migrations/202612050025_delivery_global_kill_switch.sql");
 const leaseMigration = read("supabase/migrations/202612050026_delivery_claim_lease_clock.sql");
+const dispatchMigration = read("supabase/migrations/202612060027_delivery_dispatch_event_reconciliation.sql");
+const recoveryTests = read("scripts/test-provider-event-recovery.sql");
 const runtime = read("lib/delivery/supabase-runtime.ts");
 const scheduler = read("lib/delivery/scheduler.ts");
 const processor = read("lib/delivery/run-delivery.ts");
@@ -25,6 +27,9 @@ expect(migration.includes("delivery_runtime_control_events") && migration.includ
 expect(migration.includes("alter table public.delivery_runtime_control enable row level security"), "global control must have RLS enabled");
 expect(migration.includes("from public, anon, authenticated, service_role"), "application roles must not read or mutate the control table directly");
 expect(migration.includes("create function public.delivery_is_enabled()"), "runtime must have a narrow kill-switch read RPC");
+expect(dispatchMigration.includes("for share") && dispatchMigration.includes("delivery_runtime_control"), "final dispatch authorization must hold a shared lock against switch updates");
+expect(dispatchMigration.includes("v_provider_result_id is null") && dispatchMigration.includes("non-empty provider result identifier"), "sent-state persistence must reject null and empty provider IDs");
+expect(recoveryTests.includes("null provider ID") && recoveryTests.includes("empty provider ID"), "SQL tests must prove null and empty provider result IDs are rejected");
 expect(migration.includes("v_soft_bounce_cooldown") && migration.includes("provider_soft_bounce_cooldown"), "durable-switch migration must preserve provider soft-bounce cooldown authorization");
 expect(migration.includes("to service_role") && migration.includes("to authenticated"), "read and admin switch RPCs must have distinct least-privilege grants");
 expect(databaseTests.includes("delivery_is_enabled() is not false") && databaseTests.includes("Unauthorized test enablement"), "database tests must prove disabled initial state and reject non-admin enablement");
@@ -38,7 +43,10 @@ expect(runtime.includes('rpc("release_delivery_claim",'), "worker must release c
 expect(runtime.includes("typeof data !== \"boolean\""), "database control responses must fail closed when malformed");
 expect(runtime.includes("return data;"), "retry RPC false must be preserved rather than converted to an exception");
 expect(types.includes("Promise<boolean>"), "retry gateway must preserve terminal-exhaustion status");
-expect(processor.includes("await isEnabled()"), "processor must recheck the global switch");
+expect(processor.includes("await isEnabled()"), "processor must fail closed on the preflight global switch read");
+expect(processor.includes("isEnabled = async () => false"), "a missing switch callback must fail closed");
+expect(processor.includes("beginTransport is the dispatch linearization point"), "the final authorization boundary must be explicit");
+expect(!processor.includes("Re-read the global switch after atomic authorization"), "no asynchronous switch check may remain between final authorization and provider invocation");
 expect(processor.includes("gateway.releaseClaim(job, !transportStart.transportStartedPreviously)"), "pre-send pause must preserve only prior idempotency markers");
 expect(processor.includes("return requeued ? \"retried\" : \"failed\""), "SQL retry false must count as terminal failure");
 expect(scheduler.includes("await runtime.isDeliveryEnabled()"), "scheduler must check the durable switch before enqueuing");
@@ -46,10 +54,14 @@ expect(scheduler.includes("processClaimedDeliveryBatch"), "scheduler must use th
 
 expect(unitTests.includes("retry exhaustion is reported as failed"), "unit tests must cover SQL false retry exhaustion");
 expect(unitTests.includes("mid-batch kill switch disablement"), "unit tests must prove later batch items are not sent after disablement");
+expect(unitTests.includes("missing kill-switch callback fails closed") && unitTests.includes("global kill switch disabled at final dispatch authorization"), "unit tests must prove fail-closed callback and final dispatch behavior");
+expect(unitTests.includes("dispatch authorization linearizes before a later kill-switch disable"), "unit tests must document the dispatch linearization ordering");
 expect(databaseTests.includes("has_table_privilege('anon'") && databaseTests.includes("has_function_privilege('authenticated'"), "database tests must prove unauthorized access is denied");
 expect(databaseTests.includes("attempt_count=0"), "database tests must prove paused claims do not consume retry budget");
 expect(databaseTests.includes("transport_started_previously"), "database tests must prove marker provenance");
 expect(concurrency.includes("wait_event='PgSleep'"), "two-session tests must detect the nested transport barrier reliably");
+expect(concurrency.includes("dispatch-switch-first") && concurrency.includes("switch-disable-first"), "two-session tests must prove both kill-switch/dispatch lock orderings");
+expect(databaseTests.includes("for share") && databaseTests.includes("dispatch linearization point"), "database tests must document the final dispatch authorization lock and ordering");
 for (const transition of ["lease-authorize-after-lock", "lease-retry-after-lock", "lease-sent-after-lock", "lease-failed-after-lock", "lease-release-after-lock"]) {
   expect(concurrency.includes(transition), "two-session tests must prove expiry after lock wait for every lease transition");
 }

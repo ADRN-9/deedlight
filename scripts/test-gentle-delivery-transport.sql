@@ -21,6 +21,7 @@ $invitation_fixture$;
 \ir ../supabase/migrations/202612050024_resend_provider_event_suppression.sql
 \ir ../supabase/migrations/202612050025_delivery_global_kill_switch.sql
 \ir ../supabase/migrations/202612050026_delivery_claim_lease_clock.sql
+\ir ../supabase/migrations/202612060027_delivery_dispatch_event_reconciliation.sql
 
 do $initial_transport_test$
 begin
@@ -451,6 +452,7 @@ set role = 'admin', is_suspended = false
 where user_id = '00000000-0000-0000-0000-000000000007';
 
 \ir test-provider-event-suppression.sql
+\ir test-provider-event-recovery.sql
 
 create table if not exists public.deedlight_test_barriers (
   barrier_name text primary key,

@@ -26,7 +26,7 @@ export async function processClaimedDelivery(input: {
     gateway,
     transport,
     clock = () => new Date(),
-    isEnabled = async () => true,
+    isEnabled = async () => false,
   } = input;
 
   if (!(await isEnabled())) {
@@ -58,13 +58,9 @@ export async function processClaimedDelivery(input: {
     return "failed";
   }
 
-  // Re-read the global switch after atomic authorization and immediately before
-  // the external request. A request already started cannot be recalled.
-  if (!(await isEnabled())) {
-    await gateway.releaseClaim(job, !transportStart.transportStartedPreviously);
-    return "paused";
-  }
-
+  // beginTransport is the dispatch linearization point: it revalidates current
+  // consent/suppression and serializes against the durable kill switch. Do not
+  // insert another await between that transaction and the provider invocation.
   const outcome = await transport.send(job, recipient);
 
   if (outcome.status === "sent") {

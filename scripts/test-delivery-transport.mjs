@@ -126,6 +126,7 @@ test("Resend transport uses stable idempotency and generic daily content", async
   assert.equal(calls[0].init.headers["Idempotency-Key"], `deedlight/${job.kind}/${job.jobId}`);
   const payload = JSON.parse(calls[0].init.body);
   assert.deepEqual(payload.to, ["member@example.com"]);
+  assert.deepEqual(payload.tags, [{ name: "deedlight_ledger_id", value: job.jobId }]);
   assert.match(payload.text, /settings\/reminders/);
   assert.doesNotMatch(payload.text, new RegExp(job.userId));
 });
@@ -168,6 +169,7 @@ test("weekly transport uses the weekly preference route and a distinct idempoten
   await transport.send(weeklyJob, { email: "member@example.com" });
   assert.equal(captured.headers["Idempotency-Key"], `deedlight/${weeklyJob.kind}/${weeklyJob.jobId}`);
   const payload = JSON.parse(captured.body);
+  assert.deepEqual(payload.tags, [{ name: "deedlight_ledger_id", value: weeklyJob.jobId }]);
   assert.match(payload.text, /settings\/newsletter/);
   assert.match(payload.text, /\/weekly/);
 });
@@ -186,7 +188,7 @@ test("Resend transport classifies retryable, permanent and ambiguous responses",
 test("failed pre-authorization prevents provider invocation", async () => {
   const { gateway, events } = fakeGateway({ authorizations: [false] });
   let sent = false;
-  const result = await processClaimedDelivery({ job, gateway, transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } }, clock: fixedClock });
+  const result = await processClaimedDelivery({ job, gateway, transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } }, isEnabled: async () => true, clock: fixedClock });
   assert.equal(result, "cancelled");
   assert.equal(sent, false);
   assert.deepEqual(events, ["authorize"]);
@@ -195,7 +197,7 @@ test("failed pre-authorization prevents provider invocation", async () => {
 test("atomic cancellation after pre-authorization prevents provider invocation", async () => {
   const { gateway, events } = fakeGateway({ transportStart: { outcome: "cancelled" } });
   let sent = false;
-  const result = await processClaimedDelivery({ job, gateway, transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } }, clock: fixedClock });
+  const result = await processClaimedDelivery({ job, gateway, transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } }, isEnabled: async () => true, clock: fixedClock });
   assert.equal(result, "cancelled");
   assert.equal(sent, false);
   assert.deepEqual(events, ["authorize", "begin"]);
@@ -204,7 +206,7 @@ test("atomic cancellation after pre-authorization prevents provider invocation",
 test("failed atomic authorization never invokes provider", async () => {
   const { gateway, events } = fakeGateway({ transportStart: { outcome: "failed", errorCode: "database_deadlock" } });
   let sent = false;
-  const result = await processClaimedDelivery({ job, gateway, transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } }, clock: fixedClock });
+  const result = await processClaimedDelivery({ job, gateway, transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } }, isEnabled: async () => true, clock: fixedClock });
   assert.equal(result, "failed");
   assert.equal(sent, false);
   assert.deepEqual(events, ["authorize", "begin"]);
@@ -217,6 +219,7 @@ test("temporary provider failure requeues while permanent failure terminates", a
       job,
       gateway,
       transport: { async send() { return { status: "temporary_failure", errorCode: "provider_http_503" }; } },
+      isEnabled: async () => true,
       clock: fixedClock,
     });
     assert.equal(result, "retried");
@@ -228,6 +231,7 @@ test("temporary provider failure requeues while permanent failure terminates", a
       job,
       gateway,
       transport: { async send() { return { status: "permanent_failure", errorCode: "provider_http_400" }; } },
+      isEnabled: async () => true,
       clock: fixedClock,
     });
     assert.equal(result, "failed");
@@ -243,6 +247,7 @@ test("small database/worker clock skew does not fail a new transport attempt", a
     job,
     gateway,
     transport: { async send() { return { status: "sent", providerResultId: "clock-safe" }; } },
+    isEnabled: async () => true,
     clock: fixedClock,
   });
   assert.equal(result, "sent");
@@ -256,6 +261,7 @@ test("ambiguous delivery older than the provider safety window never sends again
     job,
     gateway,
     transport: { async send() { sent = true; return { status: "sent", providerResultId: "x" }; } },
+    isEnabled: async () => true,
     clock: fixedClock,
   });
   assert.equal(result, "failed");
@@ -428,6 +434,7 @@ test("retry is refused when the next delay reaches the provider idempotency safe
         return { status: "temporary_failure", errorCode: "provider_ambiguous_response" };
       },
     },
+    isEnabled: async () => true,
     clock: fixedClock,
   });
   assert.equal(result, "failed");
@@ -446,6 +453,7 @@ test("a provider failure never becomes a sent terminal state", async () => {
         return { status: "permanent_failure", errorCode: "provider_auth_rejected" };
       },
     },
+    isEnabled: async () => true,
     clock: fixedClock,
   });
   assert.equal(result, "failed");
@@ -461,6 +469,7 @@ test("timeout and ambiguous provider outcomes retry without marking a delivery s
       job,
       gateway,
       transport: { async send() { return { status: "temporary_failure", errorCode }; } },
+      isEnabled: async () => true,
       clock: fixedClock,
     });
     assert.equal(result, "retried");
@@ -477,6 +486,7 @@ test("ambiguous database retry or terminal-write outcomes fail closed for lease 
       job,
       gateway,
       transport: { async send() { return { status: "temporary_failure", errorCode: "provider_timeout" }; } },
+      isEnabled: async () => true,
       clock: fixedClock,
     }), /database response lost/);
     assert.equal(events.some((event) => event.startsWith("sent:")), false);
@@ -489,6 +499,7 @@ test("ambiguous database retry or terminal-write outcomes fail closed for lease 
       job,
       gateway,
       transport: { async send() { return { status: "sent", providerResultId: "provider-accepted" }; } },
+      isEnabled: async () => true,
       clock: fixedClock,
     }), /terminal response lost/);
     assert.equal(events.some((event) => event.startsWith("retry:")), false);
@@ -503,6 +514,7 @@ test("retry exhaustion is reported as failed when SQL returns false", async () =
     job,
     gateway,
     transport: { async send() { return { status: "temporary_failure", errorCode: "provider_timeout" }; } },
+    isEnabled: async () => true,
     clock: fixedClock,
   });
   assert.equal(result, "failed");
@@ -517,43 +529,95 @@ test("Supabase retry preserves the SQL false terminal-exhaustion result", async 
   assert.equal(await runtime.retry(job, new Date("2026-09-23T20:05:00.000Z"), "provider_timeout"), false);
 });
 
-test("a kill switch disabled after authorization prevents the provider request", async () => {
+test("missing kill-switch callback fails closed before authorization", async () => {
   const { gateway, events } = fakeGateway();
-  let checks = 0;
   let sent = false;
   const result = await processClaimedDelivery({
     job,
     gateway,
     transport: { async send() { sent = true; return { status: "sent", providerResultId: "must-not-send" }; } },
-    isEnabled: async () => ++checks === 1,
     clock: fixedClock,
   });
   assert.equal(result, "paused");
   assert.equal(sent, false);
-  assert(events.includes("release:true"));
+  assert.deepEqual(events, ["release:false"]);
 });
 
-test("a prior provider attempt keeps its idempotency marker when the kill switch pauses retry", async () => {
-  const { gateway, events } = fakeGateway({
-    transportStart: {
+test("consent withdrawal after initial authorization is rechecked at dispatch", async () => {
+  const { gateway, events } = fakeGateway({ transportStart: { outcome: "cancelled" } });
+  let sent = false;
+  const result = await processClaimedDelivery({
+    job,
+    gateway,
+    transport: { async send() { sent = true; return { status: "sent", providerResultId: "must-not-send" }; } },
+    isEnabled: async () => true,
+    clock: fixedClock,
+  });
+  assert.equal(result, "cancelled");
+  assert.equal(sent, false);
+  assert.deepEqual(events, ["authorize", "begin"]);
+});
+
+test("complaint suppression after initial authorization is rechecked at dispatch", async () => {
+  const { gateway, events } = fakeGateway({ transportStart: { outcome: "cancelled" } });
+  let sent = false;
+  const result = await processClaimedDelivery({
+    job,
+    gateway,
+    transport: { async send() { sent = true; return { status: "sent", providerResultId: "must-not-send" }; } },
+    isEnabled: async () => true,
+    clock: fixedClock,
+  });
+  assert.equal(result, "cancelled");
+  assert.equal(sent, false);
+  assert.deepEqual(events, ["authorize", "begin"]);
+});
+
+test("global kill switch disabled at final dispatch authorization prevents the provider request", async () => {
+  const { gateway, events } = fakeGateway({ transportStart: { outcome: "paused" } });
+  let sent = false;
+  const result = await processClaimedDelivery({
+    job,
+    gateway,
+    transport: { async send() { sent = true; return { status: "sent", providerResultId: "must-not-send" }; } },
+    isEnabled: async () => true,
+    clock: fixedClock,
+  });
+  assert.equal(result, "paused");
+  assert.equal(sent, false);
+  assert.deepEqual(events, ["authorize", "begin"]);
+});
+
+test("dispatch authorization linearizes before a later kill-switch disable", async () => {
+  const { gateway, events } = fakeGateway();
+  let enabled = true;
+  let sent = false;
+  gateway.beginTransport = async () => {
+    events.push("begin");
+    enabled = false;
+    return {
       outcome: "started",
       startedAt: new Date(fixedNow),
       recipientEmail: "a@b.com",
-      transportStartedPreviously: true,
-    },
-  });
-  let checks = 0;
-  let sent = false;
+      transportStartedPreviously: false,
+    };
+  };
   const result = await processClaimedDelivery({
     job,
     gateway,
-    transport: { async send() { sent = true; return { status: "sent", providerResultId: "must-not-send" }; } },
-    isEnabled: async () => ++checks === 1,
+    transport: {
+      async send() {
+        assert.equal(enabled, false);
+        sent = true;
+        return { status: "sent", providerResultId: "provider-after-linearization" };
+      },
+    },
+    isEnabled: async () => enabled,
     clock: fixedClock,
   });
-  assert.equal(result, "paused");
-  assert.equal(sent, false);
-  assert(events.includes("release:false"));
+  assert.equal(result, "sent");
+  assert.equal(sent, true);
+  assert.deepEqual(events, ["authorize", "begin", "sent:provider-after-linearization"]);
 });
 
 test("a mid-batch kill switch disablement releases remaining claims and stops sends", async () => {

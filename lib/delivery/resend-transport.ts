@@ -87,6 +87,7 @@ export function createResendTransport(
             subject: message.subject,
             text: message.text,
             html: message.html,
+            tags: [{ name: "deedlight_ledger_id", value: job.jobId }],
           }),
           signal: AbortSignal.timeout(timeoutMs),
         });

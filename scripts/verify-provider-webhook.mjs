@@ -5,8 +5,12 @@ const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf
 const route = read("app/api/webhooks/resend/route.ts");
 const parser = read("lib/delivery/resend-webhook.ts");
 const migration = read("supabase/migrations/202612050024_resend_provider_event_suppression.sql");
+const reconciliation = read("supabase/migrations/202612060027_delivery_dispatch_event_reconciliation.sql");
+const transport = read("lib/delivery/resend-transport.ts");
 const webhookTests = read("scripts/test-provider-webhook.mjs");
 const databaseTests = read("scripts/test-provider-event-suppression.sql");
+const recoveryTests = read("scripts/test-provider-event-recovery.sql");
+const transportSql = read("scripts/test-gentle-delivery-transport.sql");
 const workflow = read(".github/workflows/pr-validation.yml");
 const concurrency = read("scripts/test-atomic-delivery-transport-concurrency.sh");
 
@@ -14,6 +18,9 @@ const expect = (condition, message) => assert.ok(condition, message);
 
 const handler = read("lib/delivery/resend-webhook-handler.ts");
 expect(route.includes("createResendWebhookHandler"), "Next route must delegate to the tested HTTP handler");
+expect(route.includes("record_resend_provider_event_correlated") && route.includes("p_delivery_ledger_id"), "verified webhook tags must reach the ledger-correlated persistence RPC");
+expect(transport.includes("deedlight_ledger_id") && transport.includes("value: job.jobId"), "outbound requests must carry the stable delivery ledger ID as a provider tag");
+expect(parser.includes("deliveryLedgerId") && parser.includes("deedlight_ledger_id"), "signed webhook parsing must validate and expose the delivery ledger tag");
 expect(route.includes("const client = createClient") && route.includes("recordEvent: async (event)"), "Supabase service client must be created only after verified event parsing");
 expect(handler.indexOf("verifyResendWebhookSignature") < handler.indexOf("dependencies.recordEvent"), "signature verification must precede database persistence");
 expect(handler.includes("request.body.getReader()"), "webhook request bodies must be streamed with a strict size bound");
@@ -29,6 +36,12 @@ expect(parser.includes("actualSenderAddress !== expectedSenderAddress"), "events
 expect(migration.includes("provider_event_id text not null unique"), "provider event IDs must be durably deduplicated");
 expect(migration.includes("delivery_ledger_id uuid references public.delivery_ledger(id)"), "provider message IDs must bind to a real delivery ledger row");
 expect(migration.includes("where dl.provider_result_id = p_provider_email_id"), "provider message IDs must resolve through the ledger, not recipient email");
+expect(reconciliation.includes("record_resend_provider_event_correlated") && reconciliation.includes("p_delivery_ledger_id uuid"), "early webhook events must reconcile through the signed delivery ledger tag");
+expect(reconciliation.includes("dl.provider_result_id is null") && reconciliation.includes("v_event.delivery_ledger_id"), "a tagged event may bind before sent-state persistence while conflicting IDs fail closed");
+expect(reconciliation.includes("v_delivery_ledger_id is not null") && reconciliation.includes("v_existing.delivery_ledger_id"), "duplicate handling must preserve a prior signed-tag binding");
+expect(reconciliation.includes("Recipient email is validated but never used for identity"), "member identity must come from signed ledger correlation, never recipient email");
+expect(reconciliation.includes("Suppression-critical provider event could not be bound"), "unbound complaints and hard bounces must fail closed instead of being acknowledged");
+expect(recoveryTests.includes("Unbound complaint was acknowledged") && recoveryTests.includes("object_not_in_prerequisite_state"), "database tests must prove an unbound complaint remains retryable rather than acknowledged");
 expect(migration.includes("bind_pending_resend_provider_events"), "events arriving before sent-result persistence must bind after the ledger update");
 expect(migration.includes("delivery_recipient_soft_bounce_cooldowns"), "soft bounces must have a bounded cooldown policy");
 expect(migration.includes("interval '7 days'") && migration.includes("interval '24 hours'"), "soft bounce threshold and cooldown must be explicit");
@@ -42,12 +55,17 @@ expect(migration.includes("and not v_recipient_suppressed") && migration.include
 expect(databaseTests.includes("'hard'") && databaseTests.includes("'soft'"), "database tests must distinguish hard and soft bounces");
 expect(databaseTests.includes("An additional soft bounce did not extend") && databaseTests.includes("Expired soft-bounce cooldown did not release delivery"), "database tests must prove cooldown extension and expiry");
 expect(databaseTests.includes("'email.complained'"), "database tests must cover provider complaints");
+expect(transportSql.includes("test-provider-event-recovery.sql"), "disposable SQL suite must include expired-claim event reconciliation coverage");
+expect(recoveryTests.includes("Expired mark_delivery_sent unexpectedly succeeded") && recoveryTests.includes("provider_recipient_suppressed"), "database recovery tests must cover expired sent-state persistence and terminal claim suppression");
+expect(recoveryTests.includes("one@example.test") && recoveryTests.includes("00000000-0000-0000-0000-000000000001"), "database tests must prove a matching recipient email cannot override the signed ledger member");
+expect(recoveryTests.includes("enabled = false") && recoveryTests.includes("record_resend_provider_event_correlated"), "inbound complaint processing must continue while outbound delivery is disabled");
 expect(databaseTests.includes("'duplicate'"), "database tests must cover provider event replay");
 expect(databaseTests.includes("provider_recipient_suppressed"), "database tests must prove suppression blocks a claimed send");
 expect(databaseTests.includes("Force provider-event rollback"), "database tests must prove event/suppression rollback");
 expect(concurrency.includes("provider-event-first") && concurrency.includes("provider-transport-first"), "two-session tests must prove both provider-event/transport lock orders");
 expect(webhookTests.includes("HTTP webhook route rejects missing signatures") && webhookTests.includes("HTTP webhook route rejects invalid and stale signatures") && webhookTests.includes("HTTP webhook route fails closed"), "HTTP route tests must cover missing, invalid, stale signatures and persistence failure");
 expect(webhookTests.includes("stale timestamps") && webhookTests.includes("hard bounce") && webhookTests.includes("soft bounce") && webhookTests.includes("complaint") && webhookTests.includes("original raw bytes") && webhookTests.includes("another sender"), "mocked webhook tests must cover raw signature bytes, replay and provider event classification");
+expect(webhookTests.includes("signed Resend ledger tags") && webhookTests.includes("malformed DeedLight ledger tags"), "mocked webhook tests must cover valid and invalid ledger tags");
 expect(workflow.includes("node scripts/verify-provider-webhook.mjs"), "hosted CI must run provider webhook security assertions");
 expect(workflow.includes("node --test scripts/test-provider-webhook.mjs"), "hosted CI must run mocked webhook tests");
 expect(workflow.includes("test-gentle-delivery-transport.sql"), "hosted CI must run disposable PostgreSQL provider event tests");
