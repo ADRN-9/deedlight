@@ -3,6 +3,123 @@
 
 begin;
 
+do $migration_025_preflight$
+declare
+  v_transport_definition text;
+  v_owner oid;
+begin
+  if to_regclass('public.delivery_provider_events') is null
+     or to_regclass('public.delivery_recipient_suppressions') is null
+     or to_regclass('public.delivery_recipient_soft_bounce_cooldowns') is null
+     or to_regclass('public.delivery_ledger') is null
+     or to_regprocedure('public.apply_resend_provider_event_effects(uuid)') is null
+     or to_regprocedure('public.bind_pending_resend_provider_events()') is null
+     or to_regprocedure('public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)') is null
+     or to_regprocedure('public.begin_delivery_transport(uuid,uuid)') is null
+     or not exists (
+       select 1 from pg_trigger
+       where tgrelid=to_regclass('public.delivery_ledger')
+         and tgname='delivery_ledger_bind_pending_resend_events'
+         and tgfoid=to_regprocedure('public.bind_pending_resend_provider_events()')::oid
+         and not tgisinternal and tgenabled<>'D'
+     )
+     or to_regclass('public.delivery_ledger_provider_result_id_unique') is null then
+    raise exception 'Migration 025 requires the complete provider-event persistence, suppression and binding implementation from migration 024.';
+  end if;
+
+  if exists (
+    select 1 from (values
+      ('delivery_provider_events','delivery_ledger_id'),
+      ('delivery_provider_events','provider_event_id'),
+      ('delivery_provider_events','provider_email_id'),
+      ('delivery_recipient_suppressions','source_event_id'),
+      ('delivery_recipient_soft_bounce_cooldowns','cooldown_until')
+    ) required(table_name,column_name)
+    where not exists (
+      select 1 from information_schema.columns c
+      where c.table_schema='public' and c.table_name=required.table_name and c.column_name=required.column_name
+    )
+  ) then
+    raise exception 'Migration 025 found an incomplete migration 024 schema.';
+  end if;
+
+  if not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_provider_events') and conname='delivery_provider_event_bounce_shape')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_recipient_suppressions') and conname='delivery_recipient_suppression_time_check')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_provider_events') and conname='delivery_provider_events_provider_event_id_key' and contype='u')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_provider_events') and conname='delivery_provider_event_id_length')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_provider_events') and conname='delivery_provider_email_id_length')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_provider_events') and conname='delivery_provider_events_event_type_check')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_recipient_suppressions') and conname='delivery_recipient_suppressions_reason_check')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_recipient_soft_bounce_cooldowns') and conname='delivery_soft_bounce_window_check')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_recipient_soft_bounce_cooldowns') and conname='delivery_soft_bounce_cooldown_check')
+     or not exists (
+       select 1 from pg_index i
+       where i.indexrelid=to_regclass('public.delivery_ledger_provider_result_id_unique')
+         and i.indisunique and pg_get_expr(i.indpred,i.indrelid) ilike '%provider_result_id IS NOT NULL%'
+     ) then
+    raise exception 'Migration 025 found missing migration 024 constraints or provider-result uniqueness.';
+  end if;
+
+  if exists (
+    select 1 from pg_class c
+    where c.oid in (to_regclass('public.delivery_provider_events'),to_regclass('public.delivery_recipient_suppressions'),to_regclass('public.delivery_recipient_soft_bounce_cooldowns'))
+      and not c.relrowsecurity
+  ) then
+    raise exception 'Migration 025 requires row-level security on all migration 024 provider-event tables.';
+  end if;
+
+  if has_table_privilege('anon','public.delivery_provider_events','SELECT')
+     or has_table_privilege('authenticated','public.delivery_provider_events','SELECT')
+     or has_table_privilege('service_role','public.delivery_provider_events','SELECT')
+     or has_table_privilege('anon','public.delivery_recipient_suppressions','SELECT')
+     or has_table_privilege('authenticated','public.delivery_recipient_suppressions','SELECT')
+     or has_table_privilege('service_role','public.delivery_recipient_suppressions','SELECT')
+     or has_table_privilege('anon','public.delivery_recipient_soft_bounce_cooldowns','SELECT')
+     or has_table_privilege('authenticated','public.delivery_recipient_soft_bounce_cooldowns','SELECT')
+     or has_table_privilege('service_role','public.delivery_recipient_soft_bounce_cooldowns','SELECT') then
+    raise exception 'Migration 025 requires migration 024 provider-event tables to remain inaccessible to application roles.';
+  end if;
+
+  if pg_get_function_result(to_regprocedure('public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)')) <> 'jsonb'
+     or not has_function_privilege('service_role','public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)','EXECUTE')
+     or has_function_privilege('anon','public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)','EXECUTE')
+     or has_function_privilege('authenticated','public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)','EXECUTE') then
+    raise exception 'Migration 025 requires the private JSONB provider-event RPC contract and service-role-only grant.';
+  end if;
+
+  select pg_get_functiondef(to_regprocedure('public.begin_delivery_transport(uuid,uuid)')) into v_transport_definition;
+  if v_transport_definition not ilike '%delivery_recipient_suppressions%'
+     or v_transport_definition not ilike '%delivery_recipient_soft_bounce_cooldowns%'
+     or v_transport_definition not ilike '%transport_started_previously%'
+     or v_transport_definition not ilike '%pg_advisory_xact_lock%' then
+    raise exception 'Migration 025 requires suppression, cooldown, member-lock and transport response behavior from migration 024.';
+  end if;
+
+  select proowner into v_owner from pg_proc where oid=to_regprocedure('public.begin_delivery_transport(uuid,uuid)');
+  if exists (
+    select 1 from pg_proc p
+    where p.oid in (
+      to_regprocedure('public.apply_resend_provider_event_effects(uuid)'),
+      to_regprocedure('public.bind_pending_resend_provider_events()'),
+      to_regprocedure('public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)'),
+      to_regprocedure('public.begin_delivery_transport(uuid,uuid)')
+    )
+    and (not p.prosecdef or p.proowner<>v_owner or not coalesce(p.proconfig,'{}'::text[]) @> array['search_path=public, auth, pg_temp']::text[])
+  ) then
+    raise exception 'Migration 025 requires consistent SECURITY DEFINER ownership and fixed search paths from migration 024.';
+  end if;
+
+  if to_regclass('public.delivery_runtime_control') is not null
+     or to_regclass('public.delivery_runtime_control_events') is not null
+     or to_regprocedure('public.set_delivery_enabled(boolean,text)') is not null
+     or to_regprocedure('public.get_delivery_switch_audit(integer)') is not null
+     or to_regprocedure('public.delivery_is_enabled()') is not null
+     or to_regprocedure('public.release_delivery_claim(uuid,uuid,boolean)') is not null then
+    raise exception 'Migration 025 refuses an already or partially installed global kill-switch state.';
+  end if;
+end;
+$migration_025_preflight$;
+
 create table public.delivery_runtime_control (
   singleton_id boolean primary key default true check (singleton_id),
   enabled boolean not null default false,
@@ -227,6 +344,7 @@ declare
   v_authorized boolean := false;
   v_recipient_suppressed boolean := false;
   v_soft_bounce_cooldown boolean := false;
+  v_delivery_enabled boolean := false;
   v_now timestamptz;
   v_started_at timestamptz;
   v_recipient_email text;
@@ -311,7 +429,15 @@ begin
   -- already-authorized provider request may finish but later sends are blocked.
   perform pg_advisory_xact_lock(hashtextextended(v_user_id::text, 0));
 
-  if not public.delivery_is_enabled() then
+  -- Serialize the send decision with the administrative switch transition.
+  -- A transport holding this share lock may finish before disable commits.
+  -- Otherwise the transport observes the committed disabled state and pauses.
+  select c.enabled into v_delivery_enabled
+  from public.delivery_runtime_control c
+  where c.singleton_id = true
+  for share;
+
+  if not found or not v_delivery_enabled then
     update public.delivery_ledger
     set
       state = 'queued',

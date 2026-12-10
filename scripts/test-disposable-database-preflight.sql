@@ -21,7 +21,8 @@ select case
    and current_database() in (
      'deedlight_test',
      'deedlight_reliability_test',
-     'deedlight_transport_test'
+     'deedlight_transport_test',
+     'deedlight_migration_order_test'
    )
    and current_setting('server_version_num')::integer between 160000 and 169999
    and (

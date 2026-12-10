@@ -71,6 +71,9 @@ jobs:
       - name: Delivery global kill-switch security assertions
         run: node scripts/verify-delivery-global-kill-switch.mjs
 
+      - name: SQL Editor migration semantic parity
+        run: node scripts/verify-delivery-migration-parity.mjs
+
       - name: Auth pgcrypto schema-qualification assertions
         run: node scripts/verify-auth-pgcrypto-schema-qualification.mjs
 
@@ -270,6 +273,49 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/deedlight_transport_test
           DEEDLIGHT_TEST_DISPOSABLE: "1"
         run: bash scripts/test-atomic-delivery-transport-concurrency.sh
+
+      - name: Run provider-event binding and kill-switch concurrency tests
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/deedlight_transport_test
+          DEEDLIGHT_TEST_DISPOSABLE: "1"
+        run: bash scripts/test-provider-event-binding-concurrency.sh
+
+  delivery_migration_ordering_database_behavior:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: deedlight_migration_order_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d deedlight_migration_order_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGPASSWORD: postgres
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/deedlight_migration_order_test
+      DEEDLIGHT_TEST_DISPOSABLE: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+
+      - name: Mark PostgreSQL service database disposable
+        run: |
+          psql --host 127.0.0.1 --port 5432 --username postgres --dbname postgres \
+            --command "COMMENT ON DATABASE deedlight_migration_order_test IS 'DEEDLIGHT_DISPOSABLE_TEST_ONLY'"
+
+      - name: Run migration ordering, fail-closed and rollback tests
+        run: bash scripts/test-delivery-migration-preflights.sh
 
   auth_pgcrypto_database_behavior:
     runs-on: ubuntu-latest

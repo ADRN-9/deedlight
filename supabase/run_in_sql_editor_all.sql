@@ -4955,3 +4955,1836 @@ notify pgrst, 'reload schema';
 
 commit;
 
+-- Resend provider events and recipient-level delivery suppression.
+-- Provider events are signed at ingress; this RPC is the private persistence boundary.
+
+begin;
+
+do $migration_024_preflight$
+declare
+  v_transport_definition text;
+begin
+  if to_regprocedure('public.begin_delivery_transport(uuid,uuid)') is null
+     or to_regclass('public.delivery_ledger') is null
+     or to_regclass('auth.users') is null
+     or exists (
+       select 1 from (values
+         ('provider_result_id'),
+         ('transport_started_at'),
+         ('claim_token'),
+         ('claim_expires_at'),
+         ('state'),
+         ('user_id')
+       ) required(column_name)
+       where not exists (
+         select 1 from pg_attribute a
+         where a.attrelid=to_regclass('public.delivery_ledger')
+           and a.attname=required.column_name
+           and a.attnum>0 and not a.attisdropped
+       )
+     ) then
+    raise exception 'Migration 024 requires the complete atomic delivery authorization migration 023.';
+  end if;
+
+  if to_regclass('public.delivery_provider_events') is not null
+     or to_regclass('public.delivery_recipient_suppressions') is not null
+     or to_regclass('public.delivery_recipient_soft_bounce_cooldowns') is not null
+     or to_regclass('public.delivery_ledger_provider_result_id_unique') is not null
+     or to_regprocedure('public.apply_resend_provider_event_effects(uuid)') is not null
+     or to_regprocedure('public.bind_pending_resend_provider_events()') is not null
+     or to_regprocedure('public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)') is not null
+     or exists (select 1 from pg_trigger where tgrelid=to_regclass('public.delivery_ledger') and tgname='delivery_ledger_bind_pending_resend_events' and not tgisinternal) then
+    raise exception 'Migration 024 refuses an already or partially installed provider-event suppression state.';
+  end if;
+
+  if to_regclass('public.delivery_runtime_control') is not null
+     or to_regclass('public.delivery_runtime_control_events') is not null
+     or to_regprocedure('public.set_delivery_enabled(boolean,text)') is not null
+     or to_regprocedure('public.get_delivery_switch_audit(integer)') is not null
+     or to_regprocedure('public.delivery_is_enabled()') is not null
+     or to_regprocedure('public.release_delivery_claim(uuid,uuid,boolean)') is not null then
+    raise exception 'Migration 024 refuses conflicting or partially installed migration 025 kill-switch state.';
+  end if;
+
+  select pg_get_functiondef(to_regprocedure('public.begin_delivery_transport(uuid,uuid)')) into v_transport_definition;
+  if v_transport_definition ~* '(delivery_is_enabled|delivery_runtime_control)' then
+    raise exception 'Migration 024 refuses a switch-aware transport implementation from migration 025.';
+  end if;
+
+  if exists (
+    select provider_result_id from public.delivery_ledger
+    where provider_result_id is not null
+    group by provider_result_id having count(*) > 1
+  ) then
+    raise exception 'Migration 024 cannot create its unique provider-result index: duplicate non-null provider_result_id values exist.'
+      using errcode = '23505';
+  end if;
+end;
+$migration_024_preflight$;
+
+create table public.delivery_provider_events (
+  id uuid primary key default gen_random_uuid(),
+  provider_event_id text not null unique,
+  event_type text not null check (event_type in (
+    'email.bounced',
+    'email.complained',
+    'email.delivered',
+    'email.delivery_delayed',
+    'email.suppressed'
+  )),
+  provider_email_id text not null,
+  recipient_user_id uuid references auth.users(id) on delete set null,
+  bounce_class text check (bounce_class in ('hard', 'soft')),
+  occurred_at timestamptz not null,
+  received_at timestamptz not null default clock_timestamp(),
+  constraint delivery_provider_event_bounce_shape check (
+    (event_type = 'email.bounced' and bounce_class in ('hard', 'soft'))
+    or (event_type <> 'email.bounced' and bounce_class is null)
+  ),
+  constraint delivery_provider_event_id_length check (
+    char_length(provider_event_id) between 1 and 255
+  ),
+  constraint delivery_provider_email_id_length check (
+    char_length(provider_email_id) between 1 and 255
+  )
+);
+
+create table public.delivery_recipient_suppressions (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  reason text not null check (reason in (
+    'hard_bounce',
+    'complaint',
+    'provider_suppression'
+  )),
+  source_event_id uuid not null references public.delivery_provider_events(id),
+  first_suppressed_at timestamptz not null,
+  last_suppressed_at timestamptz not null,
+  constraint delivery_recipient_suppression_time_check check (
+    last_suppressed_at >= first_suppressed_at
+  )
+);
+
+create table public.delivery_recipient_soft_bounce_cooldowns (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  soft_bounce_count integer not null check (soft_bounce_count >= 3),
+  window_started_at timestamptz not null,
+  last_bounce_at timestamptz not null,
+  cooldown_until timestamptz not null,
+  constraint delivery_soft_bounce_window_check check (last_bounce_at >= window_started_at),
+  constraint delivery_soft_bounce_cooldown_check check (cooldown_until > window_started_at)
+);
+
+alter table public.delivery_provider_events
+  add column delivery_ledger_id uuid references public.delivery_ledger(id) on delete set null;
+
+create unique index delivery_ledger_provider_result_id_unique
+  on public.delivery_ledger (provider_result_id)
+  where provider_result_id is not null;
+
+create index delivery_provider_events_pending_email_id_idx
+  on public.delivery_provider_events (provider_email_id)
+  where delivery_ledger_id is null;
+
+alter table public.delivery_provider_events enable row level security;
+alter table public.delivery_recipient_suppressions enable row level security;
+alter table public.delivery_recipient_soft_bounce_cooldowns enable row level security;
+
+revoke all privileges on table public.delivery_provider_events
+from public, anon, authenticated, service_role;
+revoke all privileges on table public.delivery_recipient_suppressions
+from public, anon, authenticated, service_role;
+revoke all privileges on table public.delivery_recipient_soft_bounce_cooldowns
+from public, anon, authenticated, service_role;
+
+create function public.apply_resend_provider_event_effects(p_event_id uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+declare
+  v_event public.delivery_provider_events%rowtype;
+  v_user_id uuid;
+  v_reason text;
+  v_soft_count integer;
+  v_window_start timestamptz;
+  v_now timestamptz;
+begin
+  select e.* into v_event
+  from public.delivery_provider_events e
+  where e.id = p_event_id
+  for update;
+
+  if not found or v_event.delivery_ledger_id is null then
+    return false;
+  end if;
+
+  select dl.user_id into v_user_id
+  from public.delivery_ledger dl
+  where dl.id = v_event.delivery_ledger_id
+    and dl.provider_result_id = v_event.provider_email_id;
+
+  if not found or v_user_id is null then
+    return false;
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended(v_user_id::text, 0));
+  v_now := clock_timestamp();
+
+  update public.delivery_provider_events
+  set recipient_user_id = v_user_id
+  where id = p_event_id
+    and recipient_user_id is distinct from v_user_id;
+
+  v_reason := case
+    when v_event.event_type = 'email.bounced' and v_event.bounce_class = 'hard'
+      then 'hard_bounce'
+    when v_event.event_type = 'email.complained'
+      then 'complaint'
+    when v_event.event_type = 'email.suppressed'
+      then 'provider_suppression'
+    else null
+  end;
+
+  if v_reason is not null then
+    insert into public.delivery_recipient_suppressions (
+      user_id, reason, source_event_id, first_suppressed_at, last_suppressed_at
+    )
+    values (v_user_id, v_reason, p_event_id, v_event.occurred_at, v_event.occurred_at)
+    on conflict (user_id)
+    do update set
+      reason = case
+        when excluded.last_suppressed_at >= public.delivery_recipient_suppressions.last_suppressed_at
+          then excluded.reason
+        else public.delivery_recipient_suppressions.reason
+      end,
+      source_event_id = case
+        when excluded.last_suppressed_at >= public.delivery_recipient_suppressions.last_suppressed_at
+          then excluded.source_event_id
+        else public.delivery_recipient_suppressions.source_event_id
+      end,
+      first_suppressed_at = least(
+        public.delivery_recipient_suppressions.first_suppressed_at,
+        excluded.first_suppressed_at
+      ),
+      last_suppressed_at = greatest(
+        public.delivery_recipient_suppressions.last_suppressed_at,
+        excluded.last_suppressed_at
+      );
+    return true;
+  end if;
+
+  if v_event.event_type = 'email.bounced' and v_event.bounce_class = 'soft' then
+    select count(*)::integer, min(e.occurred_at)
+    into v_soft_count, v_window_start
+    from public.delivery_provider_events e
+    where e.recipient_user_id = v_user_id
+      and e.event_type = 'email.bounced'
+      and e.bounce_class = 'soft'
+      and e.occurred_at >= v_now - interval '7 days'
+      and e.occurred_at <= v_now;
+
+    if v_event.occurred_at <= v_now and v_soft_count >= 3 then
+      insert into public.delivery_recipient_soft_bounce_cooldowns (
+        user_id, soft_bounce_count, window_started_at, last_bounce_at, cooldown_until
+      )
+      values (
+        v_user_id, v_soft_count, coalesce(v_window_start, v_now),
+        least(v_event.occurred_at, v_now), v_now + interval '24 hours'
+      )
+      on conflict (user_id)
+      do update set
+        soft_bounce_count = excluded.soft_bounce_count,
+        window_started_at = excluded.window_started_at,
+        last_bounce_at = greatest(
+          public.delivery_recipient_soft_bounce_cooldowns.last_bounce_at,
+          least(excluded.last_bounce_at, v_now)
+        ),
+        cooldown_until = greatest(
+          public.delivery_recipient_soft_bounce_cooldowns.cooldown_until,
+          excluded.cooldown_until
+        );
+      return true;
+    end if;
+  end if;
+
+  return false;
+end;
+$$;
+
+revoke all privileges
+on function public.apply_resend_provider_event_effects(uuid)
+from public, anon, authenticated, service_role;
+
+create function public.bind_pending_resend_provider_events()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+declare
+  v_event_id uuid;
+begin
+  if new.provider_result_id is null
+     or new.provider_result_id is not distinct from old.provider_result_id then
+    return new;
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended('resend-email:' || new.provider_result_id, 0));
+
+  for v_event_id in
+    update public.delivery_provider_events
+    set delivery_ledger_id = new.id,
+        recipient_user_id = new.user_id
+    where provider_email_id = new.provider_result_id
+      and delivery_ledger_id is null
+    returning id
+  loop
+    perform public.apply_resend_provider_event_effects(v_event_id);
+  end loop;
+
+  return new;
+end;
+$$;
+
+revoke all privileges
+on function public.bind_pending_resend_provider_events()
+from public, anon, authenticated, service_role;
+
+create trigger delivery_ledger_bind_pending_resend_events
+after update of provider_result_id on public.delivery_ledger
+for each row
+when (new.provider_result_id is not null and new.provider_result_id is distinct from old.provider_result_id)
+execute function public.bind_pending_resend_provider_events();
+
+create function public.record_resend_provider_event(
+  p_provider_event_id text,
+  p_event_type text,
+  p_provider_email_id text,
+  p_recipient_email text,
+  p_bounce_class text,
+  p_occurred_at timestamptz
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+declare
+  v_event_id uuid;
+  v_delivery_ledger_id uuid;
+  v_user_id uuid;
+  v_email text := lower(btrim(coalesce(p_recipient_email, '')));
+  v_existing public.delivery_provider_events%rowtype;
+  v_inserted boolean := false;
+  v_suppressed boolean := false;
+begin
+  if p_provider_event_id is null
+     or char_length(p_provider_event_id) not between 1 and 255
+     or p_provider_event_id ~ '[[:cntrl:]]'
+     or p_event_type not in (
+       'email.bounced',
+       'email.complained',
+       'email.delivered',
+       'email.delivery_delayed',
+       'email.suppressed'
+     )
+     or p_provider_email_id is null
+     or char_length(p_provider_email_id) not between 1 and 255
+     or p_provider_email_id ~ '[[:cntrl:]]'
+     or char_length(v_email) not between 3 and 320
+     or position('@' in v_email) < 2
+     or position('@' in substring(v_email from position('@' in v_email) + 1)) > 0
+     or p_occurred_at is null then
+    raise exception 'Provider event fields are invalid.' using errcode = '22023';
+  end if;
+
+  if (p_event_type = 'email.bounced' and (p_bounce_class is null or p_bounce_class not in ('hard', 'soft')))
+     or (p_event_type <> 'email.bounced' and p_bounce_class is not null) then
+    raise exception 'Provider bounce classification is invalid.' using errcode = '22023';
+  end if;
+
+  -- Serialize lookup and persistence with the ledger's provider-result trigger.
+  -- A pre-persistence event remains unbound until mark_delivery_sent records its ID.
+  perform pg_advisory_xact_lock(hashtextextended('resend-email:' || p_provider_email_id, 0));
+
+  select dl.id, dl.user_id
+  into v_delivery_ledger_id, v_user_id
+  from public.delivery_ledger dl
+  where dl.provider_result_id = p_provider_email_id;
+
+  if v_user_id is not null then
+    perform pg_advisory_xact_lock(hashtextextended(v_user_id::text, 0));
+  end if;
+
+  insert into public.delivery_provider_events (
+    provider_event_id,
+    event_type,
+    provider_email_id,
+    delivery_ledger_id,
+    recipient_user_id,
+    bounce_class,
+    occurred_at
+  )
+  values (
+    p_provider_event_id,
+    p_event_type,
+    p_provider_email_id,
+    v_delivery_ledger_id,
+    v_user_id,
+    p_bounce_class,
+    p_occurred_at
+  )
+  on conflict (provider_event_id) do nothing
+  returning id into v_event_id;
+
+  v_inserted := found;
+
+  if not v_inserted then
+    select * into v_existing
+    from public.delivery_provider_events
+    where provider_event_id = p_provider_event_id;
+
+    if not found
+       or v_existing.event_type is distinct from p_event_type
+       or v_existing.provider_email_id is distinct from p_provider_email_id
+       or v_existing.bounce_class is distinct from p_bounce_class
+       or v_existing.delivery_ledger_id is distinct from v_delivery_ledger_id
+       or v_existing.occurred_at is distinct from p_occurred_at then
+      raise exception 'Provider event ID was reused with different content.'
+        using errcode = '22000';
+    end if;
+
+    return jsonb_build_object(
+      'status', 'duplicate',
+      'bound', v_existing.delivery_ledger_id is not null,
+      'suppressed', false
+    );
+  end if;
+
+  if v_event_id is not null and v_delivery_ledger_id is not null then
+    v_suppressed := public.apply_resend_provider_event_effects(v_event_id);
+  end if;
+
+  return jsonb_build_object(
+    'status', 'recorded',
+    'bound', v_delivery_ledger_id is not null,
+    'suppressed', v_suppressed
+  );
+end;
+$$;
+revoke all privileges
+on function public.record_resend_provider_event(text,text,text,text,text,timestamptz)
+from public, anon, authenticated, service_role;
+
+grant execute
+on function public.record_resend_provider_event(text,text,text,text,text,timestamptz)
+to service_role;
+
+-- Preserve PR #45's lock order and revalidate suppression under the same
+-- per-member advisory lock used by provider-event ingestion.
+drop function public.begin_delivery_transport(uuid, uuid);
+
+create function public.begin_delivery_transport(
+  p_job_id uuid,
+  p_claim_token uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+declare
+  v_user_id uuid;
+  v_kind text;
+  v_profile public.profiles%rowtype;
+  v_daily public.daily_reminder_preferences%rowtype;
+  v_newsletter public.newsletter_preferences%rowtype;
+  v_has_daily boolean := false;
+  v_has_newsletter boolean := false;
+  v_job public.delivery_ledger%rowtype;
+  v_authorized boolean := false;
+  v_recipient_suppressed boolean := false;
+  v_soft_bounce_cooldown boolean := false;
+  v_transport_started_previously boolean := false;
+  v_now timestamptz;
+  v_started_at timestamptz;
+  v_recipient_email text;
+  v_recipient_confirmed boolean := false;
+begin
+  if p_job_id is null or p_claim_token is null then
+    raise exception 'A job ID and claim token are required.' using errcode = '22023';
+  end if;
+
+  select dl.user_id, dl.kind
+  into v_user_id, v_kind
+  from public.delivery_ledger dl
+  where dl.id = p_job_id;
+
+  if not found or v_user_id is null then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  select nullif(btrim(u.email), ''), u.email_confirmed_at is not null
+  into v_recipient_email, v_recipient_confirmed
+  from auth.users u
+  where u.id = v_user_id
+  for share;
+
+  if not found then
+    raise exception 'Delivery recipient is unavailable.' using errcode = '42501';
+  end if;
+
+  select p.*
+  into v_profile
+  from public.profiles p
+  where p.user_id = v_user_id
+  for update;
+
+  if not found then
+    raise exception 'Delivery member profile is unavailable.' using errcode = '42501';
+  end if;
+
+  if v_kind = 'daily_reminder' then
+    select drp.*
+    into v_daily
+    from public.daily_reminder_preferences drp
+    where drp.user_id = v_user_id
+    for update;
+    v_has_daily := found;
+  elsif v_kind = 'weekly_newsletter' then
+    select np.*
+    into v_newsletter
+    from public.newsletter_preferences np
+    where np.user_id = v_user_id
+    for update;
+    v_has_newsletter := found;
+  else
+    raise exception 'Unsupported delivery kind.' using errcode = '22023';
+  end if;
+
+  select dl.*
+  into v_job
+  from public.delivery_ledger dl
+  where dl.id = p_job_id
+  for update;
+
+  if not found
+     or v_job.user_id is distinct from v_user_id
+     or v_job.kind is distinct from v_kind
+     or v_job.state <> 'claimed'
+     or v_job.claim_token is distinct from p_claim_token
+     or v_job.claim_expires_at is null then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  v_transport_started_previously := v_job.transport_started_at is not null;
+  v_now := clock_timestamp();
+  if v_job.claim_expires_at <= v_now then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  -- Event ingestion takes this same lock before writing suppression. If the
+  -- event commits first, this send is cancelled; if this commits first, the
+  -- already-authorized provider request may finish but later sends are blocked.
+  perform pg_advisory_xact_lock(hashtextextended(v_user_id::text, 0));
+
+  select exists (
+    select 1
+    from public.delivery_recipient_suppressions s
+    where s.user_id = v_user_id
+  ) into v_recipient_suppressed;
+
+  select exists (
+    select 1
+    from public.delivery_recipient_soft_bounce_cooldowns c
+    where c.user_id = v_user_id
+      and c.cooldown_until > clock_timestamp()
+  ) into v_soft_bounce_cooldown;
+
+  if v_kind = 'daily_reminder' then
+    v_authorized :=
+      v_has_daily
+      and v_recipient_confirmed
+      and v_recipient_email is not null
+      and not v_profile.is_suspended
+      and v_daily.daily_enabled
+      and exists (
+        select 1
+        from pg_catalog.pg_timezone_names tz
+        where tz.name = v_daily.timezone
+      )
+      and v_job.delivery_key =
+        'daily:' || timezone(v_daily.timezone, v_job.scheduled_for)::date::text
+      and v_job.scheduled_for = (
+        (
+          timezone(v_daily.timezone, v_job.scheduled_for)::date
+          + v_daily.reminder_time
+        ) at time zone v_daily.timezone
+      );
+  else
+    v_authorized :=
+      v_has_newsletter
+      and v_recipient_confirmed
+      and v_recipient_email is not null
+      and not v_profile.is_suspended
+      and v_newsletter.weekly_enabled
+      and v_newsletter.consented_at is not null
+      and exists (
+        select 1
+        from public.weekly_goodness_features f
+        where v_job.delivery_key = 'weekly:' || f.week_start::text
+      );
+  end if;
+
+  v_authorized := v_authorized
+    and not v_recipient_suppressed
+    and not v_soft_bounce_cooldown;
+
+  v_now := clock_timestamp();
+  if v_job.claim_expires_at <= v_now then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  if not v_authorized then
+    update public.delivery_ledger
+    set
+      state = 'cancelled',
+      cancelled_at = v_now,
+      claim_token = null,
+      claim_expires_at = null,
+      next_attempt_at = null,
+      error_code = case
+        when v_recipient_suppressed then 'provider_recipient_suppressed'
+        when v_soft_bounce_cooldown then 'provider_soft_bounce_cooldown'
+        else 'authorization_revoked'
+      end,
+      updated_at = v_now
+    where id = v_job.id
+      and state = 'claimed'
+      and claim_token = p_claim_token;
+
+    if not found then
+      raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+    end if;
+
+    return jsonb_build_object('outcome', 'cancelled');
+  end if;
+
+  v_started_at := coalesce(v_job.transport_started_at, v_now);
+
+  update public.delivery_ledger
+  set
+    transport_started_at = v_started_at,
+    updated_at = v_now
+  where id = v_job.id
+    and state = 'claimed'
+    and claim_token = p_claim_token
+  returning transport_started_at into v_started_at;
+
+  if not found then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  return jsonb_build_object(
+    'outcome', 'started',
+    'transport_started_at', v_started_at,
+    'recipient_email', v_recipient_email,
+    'transport_started_previously', v_transport_started_previously
+  );
+end;
+$$;
+
+revoke all privileges
+on function public.begin_delivery_transport(uuid, uuid)
+from public, anon, authenticated, service_role;
+
+grant execute
+on function public.begin_delivery_transport(uuid, uuid)
+to service_role;
+
+notify pgrst, 'reload schema';
+
+commit;
+
+-- Durable global delivery kill switch and safe claim release.
+-- The existing environment switch remains an independent fail-closed gate.
+
+begin;
+
+do $migration_025_preflight$
+declare
+  v_transport_definition text;
+  v_owner oid;
+begin
+  if to_regclass('public.delivery_provider_events') is null
+     or to_regclass('public.delivery_recipient_suppressions') is null
+     or to_regclass('public.delivery_recipient_soft_bounce_cooldowns') is null
+     or to_regclass('public.delivery_ledger') is null
+     or to_regprocedure('public.apply_resend_provider_event_effects(uuid)') is null
+     or to_regprocedure('public.bind_pending_resend_provider_events()') is null
+     or to_regprocedure('public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)') is null
+     or to_regprocedure('public.begin_delivery_transport(uuid,uuid)') is null
+     or not exists (
+       select 1 from pg_trigger
+       where tgrelid=to_regclass('public.delivery_ledger')
+         and tgname='delivery_ledger_bind_pending_resend_events'
+         and tgfoid=to_regprocedure('public.bind_pending_resend_provider_events()')::oid
+         and not tgisinternal and tgenabled<>'D'
+     )
+     or to_regclass('public.delivery_ledger_provider_result_id_unique') is null then
+    raise exception 'Migration 025 requires the complete provider-event persistence, suppression and binding implementation from migration 024.';
+  end if;
+
+  if exists (
+    select 1 from (values
+      ('delivery_provider_events','delivery_ledger_id'),
+      ('delivery_provider_events','provider_event_id'),
+      ('delivery_provider_events','provider_email_id'),
+      ('delivery_recipient_suppressions','source_event_id'),
+      ('delivery_recipient_soft_bounce_cooldowns','cooldown_until')
+    ) required(table_name,column_name)
+    where not exists (
+      select 1 from information_schema.columns c
+      where c.table_schema='public' and c.table_name=required.table_name and c.column_name=required.column_name
+    )
+  ) then
+    raise exception 'Migration 025 found an incomplete migration 024 schema.';
+  end if;
+
+  if not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_provider_events') and conname='delivery_provider_event_bounce_shape')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_recipient_suppressions') and conname='delivery_recipient_suppression_time_check')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_provider_events') and conname='delivery_provider_events_provider_event_id_key' and contype='u')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_provider_events') and conname='delivery_provider_event_id_length')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_provider_events') and conname='delivery_provider_email_id_length')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_provider_events') and conname='delivery_provider_events_event_type_check')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_recipient_suppressions') and conname='delivery_recipient_suppressions_reason_check')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_recipient_soft_bounce_cooldowns') and conname='delivery_soft_bounce_window_check')
+     or not exists (select 1 from pg_constraint where conrelid=to_regclass('public.delivery_recipient_soft_bounce_cooldowns') and conname='delivery_soft_bounce_cooldown_check')
+     or not exists (
+       select 1 from pg_index i
+       where i.indexrelid=to_regclass('public.delivery_ledger_provider_result_id_unique')
+         and i.indisunique and pg_get_expr(i.indpred,i.indrelid) ilike '%provider_result_id IS NOT NULL%'
+     ) then
+    raise exception 'Migration 025 found missing migration 024 constraints or provider-result uniqueness.';
+  end if;
+
+  if exists (
+    select 1 from pg_class c
+    where c.oid in (to_regclass('public.delivery_provider_events'),to_regclass('public.delivery_recipient_suppressions'),to_regclass('public.delivery_recipient_soft_bounce_cooldowns'))
+      and not c.relrowsecurity
+  ) then
+    raise exception 'Migration 025 requires row-level security on all migration 024 provider-event tables.';
+  end if;
+
+  if has_table_privilege('anon','public.delivery_provider_events','SELECT')
+     or has_table_privilege('authenticated','public.delivery_provider_events','SELECT')
+     or has_table_privilege('service_role','public.delivery_provider_events','SELECT')
+     or has_table_privilege('anon','public.delivery_recipient_suppressions','SELECT')
+     or has_table_privilege('authenticated','public.delivery_recipient_suppressions','SELECT')
+     or has_table_privilege('service_role','public.delivery_recipient_suppressions','SELECT')
+     or has_table_privilege('anon','public.delivery_recipient_soft_bounce_cooldowns','SELECT')
+     or has_table_privilege('authenticated','public.delivery_recipient_soft_bounce_cooldowns','SELECT')
+     or has_table_privilege('service_role','public.delivery_recipient_soft_bounce_cooldowns','SELECT') then
+    raise exception 'Migration 025 requires migration 024 provider-event tables to remain inaccessible to application roles.';
+  end if;
+
+  if pg_get_function_result(to_regprocedure('public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)')) <> 'jsonb'
+     or not has_function_privilege('service_role','public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)','EXECUTE')
+     or has_function_privilege('anon','public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)','EXECUTE')
+     or has_function_privilege('authenticated','public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)','EXECUTE') then
+    raise exception 'Migration 025 requires the private JSONB provider-event RPC contract and service-role-only grant.';
+  end if;
+
+  select pg_get_functiondef(to_regprocedure('public.begin_delivery_transport(uuid,uuid)')) into v_transport_definition;
+  if v_transport_definition not ilike '%delivery_recipient_suppressions%'
+     or v_transport_definition not ilike '%delivery_recipient_soft_bounce_cooldowns%'
+     or v_transport_definition not ilike '%transport_started_previously%'
+     or v_transport_definition not ilike '%pg_advisory_xact_lock%' then
+    raise exception 'Migration 025 requires suppression, cooldown, member-lock and transport response behavior from migration 024.';
+  end if;
+
+  select proowner into v_owner from pg_proc where oid=to_regprocedure('public.begin_delivery_transport(uuid,uuid)');
+  if exists (
+    select 1 from pg_proc p
+    where p.oid in (
+      to_regprocedure('public.apply_resend_provider_event_effects(uuid)'),
+      to_regprocedure('public.bind_pending_resend_provider_events()'),
+      to_regprocedure('public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)'),
+      to_regprocedure('public.begin_delivery_transport(uuid,uuid)')
+    )
+    and (not p.prosecdef or p.proowner<>v_owner or not coalesce(p.proconfig,'{}'::text[]) @> array['search_path=public, auth, pg_temp']::text[])
+  ) then
+    raise exception 'Migration 025 requires consistent SECURITY DEFINER ownership and fixed search paths from migration 024.';
+  end if;
+
+  if to_regclass('public.delivery_runtime_control') is not null
+     or to_regclass('public.delivery_runtime_control_events') is not null
+     or to_regprocedure('public.set_delivery_enabled(boolean,text)') is not null
+     or to_regprocedure('public.get_delivery_switch_audit(integer)') is not null
+     or to_regprocedure('public.delivery_is_enabled()') is not null
+     or to_regprocedure('public.release_delivery_claim(uuid,uuid,boolean)') is not null then
+    raise exception 'Migration 025 refuses an already or partially installed global kill-switch state.';
+  end if;
+end;
+$migration_025_preflight$;
+
+create table public.delivery_runtime_control (
+  singleton_id boolean primary key default true check (singleton_id),
+  enabled boolean not null default false,
+  updated_at timestamptz not null default clock_timestamp()
+);
+
+insert into public.delivery_runtime_control (singleton_id, enabled)
+values (true, false);
+
+alter table public.delivery_runtime_control enable row level security;
+revoke all privileges on table public.delivery_runtime_control
+from public, anon, authenticated, service_role;
+
+create table public.delivery_runtime_control_events (
+  id uuid primary key default gen_random_uuid(),
+  actor_user_id uuid not null references auth.users(id) on delete restrict,
+  enabled boolean not null,
+  reason text not null check (char_length(reason) between 8 and 500),
+  created_at timestamptz not null default clock_timestamp()
+);
+
+alter table public.delivery_runtime_control_events enable row level security;
+revoke all privileges on table public.delivery_runtime_control_events
+from public, anon, authenticated, service_role;
+
+create function public.set_delivery_enabled(
+  p_enabled boolean,
+  p_reason text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+declare
+  v_actor uuid := auth.uid();
+  v_reason text := btrim(coalesce(p_reason, ''));
+begin
+  if v_actor is null or not public.is_admin() then
+    raise exception 'Database-backed admin access is required.'
+      using errcode = '42501';
+  end if;
+
+  if p_enabled is null
+     or char_length(v_reason) < 8
+     or char_length(v_reason) > 500 then
+    raise exception 'A switch state and bounded operational reason are required.'
+      using errcode = '22023';
+  end if;
+
+  perform 1
+  from public.delivery_runtime_control
+  where singleton_id = true
+  for update;
+
+  if not found then
+    raise exception 'Delivery runtime control is unavailable.'
+      using errcode = '55000';
+  end if;
+
+  update public.delivery_runtime_control
+  set enabled = p_enabled,
+      updated_at = clock_timestamp()
+  where singleton_id = true;
+
+  insert into public.delivery_runtime_control_events (
+    actor_user_id, enabled, reason
+  )
+  values (v_actor, p_enabled, v_reason);
+
+  return p_enabled;
+end;
+$$;
+
+revoke all privileges
+on function public.set_delivery_enabled(boolean, text)
+from public, anon, service_role;
+grant execute
+on function public.set_delivery_enabled(boolean, text)
+to authenticated;
+
+create function public.get_delivery_switch_audit(p_limit integer default 20)
+returns table (
+  id uuid,
+  actor_user_id uuid,
+  enabled boolean,
+  reason text,
+  created_at timestamptz
+)
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+begin
+  if auth.uid() is null or not public.is_admin() then
+    raise exception 'Database-backed admin access is required.'
+      using errcode = '42501';
+  end if;
+
+  if p_limit is null or p_limit < 1 or p_limit > 100 then
+    raise exception 'Audit limit must be between 1 and 100.'
+      using errcode = '22023';
+  end if;
+
+  return query
+  select e.id, e.actor_user_id, e.enabled, e.reason, e.created_at
+  from public.delivery_runtime_control_events e
+  order by e.created_at desc, e.id desc
+  limit p_limit;
+end;
+$$;
+
+revoke all privileges
+on function public.get_delivery_switch_audit(integer)
+from public, anon, service_role;
+grant execute
+on function public.get_delivery_switch_audit(integer)
+to authenticated;
+
+create function public.delivery_is_enabled()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select coalesce(
+    (select c.enabled from public.delivery_runtime_control c where c.singleton_id = true),
+    false
+  );
+$$;
+
+revoke all privileges
+on function public.delivery_is_enabled()
+from public, anon, authenticated, service_role;
+grant execute on function public.delivery_is_enabled() to service_role;
+
+create function public.release_delivery_claim(
+  p_job_id uuid,
+  p_claim_token uuid,
+  p_clear_transport_started_at boolean default false
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+declare
+  v_job public.delivery_ledger%rowtype;
+  v_now timestamptz;
+begin
+  if p_job_id is null or p_claim_token is null or p_clear_transport_started_at is null then
+    raise exception 'A job ID, claim token, and marker policy are required.' using errcode = '22023';
+  end if;
+
+  select * into v_job
+  from public.delivery_ledger
+  where id = p_job_id
+  for update;
+
+  v_now := clock_timestamp();
+
+  if not found
+     or v_job.state <> 'claimed'
+     or v_job.claim_token is distinct from p_claim_token
+     or v_job.claim_expires_at is null
+     or v_job.claim_expires_at <= v_now then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  update public.delivery_ledger
+  set
+    state = 'queued',
+    attempt_count = greatest(attempt_count - 1, 0),
+    claim_token = null,
+    claim_expires_at = null,
+    next_attempt_at = v_now,
+    transport_started_at = case
+      when p_clear_transport_started_at then null
+      else transport_started_at
+    end,
+    error_code = 'delivery_disabled',
+    updated_at = v_now
+  where id = v_job.id
+    and state = 'claimed'
+    and claim_token = p_claim_token
+    and claim_expires_at > v_now;
+
+  if not found then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  return true;
+end;
+$$;
+
+revoke all privileges
+on function public.release_delivery_claim(uuid, uuid, boolean)
+from public, anon, authenticated, service_role;
+grant execute
+on function public.release_delivery_claim(uuid, uuid, boolean)
+to service_role;
+
+create or replace function public.begin_delivery_transport(
+  p_job_id uuid,
+  p_claim_token uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+declare
+  v_user_id uuid;
+  v_kind text;
+  v_profile public.profiles%rowtype;
+  v_daily public.daily_reminder_preferences%rowtype;
+  v_newsletter public.newsletter_preferences%rowtype;
+  v_has_daily boolean := false;
+  v_has_newsletter boolean := false;
+  v_job public.delivery_ledger%rowtype;
+  v_authorized boolean := false;
+  v_recipient_suppressed boolean := false;
+  v_soft_bounce_cooldown boolean := false;
+  v_delivery_enabled boolean := false;
+  v_now timestamptz;
+  v_started_at timestamptz;
+  v_recipient_email text;
+  v_recipient_confirmed boolean := false;
+  v_transport_started_previously boolean := false;
+begin
+  if p_job_id is null or p_claim_token is null then
+    raise exception 'A job ID and claim token are required.' using errcode = '22023';
+  end if;
+
+  select dl.user_id, dl.kind
+  into v_user_id, v_kind
+  from public.delivery_ledger dl
+  where dl.id = p_job_id;
+
+  if not found or v_user_id is null then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  select nullif(btrim(u.email), ''), u.email_confirmed_at is not null
+  into v_recipient_email, v_recipient_confirmed
+  from auth.users u
+  where u.id = v_user_id
+  for share;
+
+  if not found then
+    raise exception 'Delivery recipient is unavailable.' using errcode = '42501';
+  end if;
+
+  select p.*
+  into v_profile
+  from public.profiles p
+  where p.user_id = v_user_id
+  for update;
+
+  if not found then
+    raise exception 'Delivery member profile is unavailable.' using errcode = '42501';
+  end if;
+
+  if v_kind = 'daily_reminder' then
+    select drp.*
+    into v_daily
+    from public.daily_reminder_preferences drp
+    where drp.user_id = v_user_id
+    for update;
+    v_has_daily := found;
+  elsif v_kind = 'weekly_newsletter' then
+    select np.*
+    into v_newsletter
+    from public.newsletter_preferences np
+    where np.user_id = v_user_id
+    for update;
+    v_has_newsletter := found;
+  else
+    raise exception 'Unsupported delivery kind.' using errcode = '22023';
+  end if;
+
+  select dl.*
+  into v_job
+  from public.delivery_ledger dl
+  where dl.id = p_job_id
+  for update;
+
+  if not found
+     or v_job.user_id is distinct from v_user_id
+     or v_job.kind is distinct from v_kind
+     or v_job.state <> 'claimed'
+     or v_job.claim_token is distinct from p_claim_token
+     or v_job.claim_expires_at is null then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  v_transport_started_previously := v_job.transport_started_at is not null;
+
+  v_now := clock_timestamp();
+  if v_job.claim_expires_at <= v_now then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  -- Event ingestion takes this same lock before writing suppression. If the
+  -- event commits first, this send is cancelled; if this commits first, the
+  -- already-authorized provider request may finish but later sends are blocked.
+  perform pg_advisory_xact_lock(hashtextextended(v_user_id::text, 0));
+
+  -- Serialize the send decision with the administrative switch transition.
+  -- A transport holding this share lock may finish before disable commits.
+  -- Otherwise the transport observes the committed disabled state and pauses.
+  select c.enabled into v_delivery_enabled
+  from public.delivery_runtime_control c
+  where c.singleton_id = true
+  for share;
+
+  if not found or not v_delivery_enabled then
+    update public.delivery_ledger
+    set
+      state = 'queued',
+      attempt_count = greatest(attempt_count - 1, 0),
+      claim_token = null,
+      claim_expires_at = null,
+      next_attempt_at = clock_timestamp(),
+      error_code = 'delivery_disabled',
+      updated_at = clock_timestamp()
+    where id = v_job.id
+      and state = 'claimed'
+      and claim_token = p_claim_token
+      and claim_expires_at > clock_timestamp();
+
+    if not found then
+      raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+    end if;
+
+    return jsonb_build_object('outcome', 'paused');
+  end if;
+
+  select exists (
+    select 1
+    from public.delivery_recipient_suppressions s
+    where s.user_id = v_user_id
+  ) into v_recipient_suppressed;
+
+  select exists (
+    select 1
+    from public.delivery_recipient_soft_bounce_cooldowns c
+    where c.user_id = v_user_id
+      and c.cooldown_until > clock_timestamp()
+  ) into v_soft_bounce_cooldown;
+
+  if v_kind = 'daily_reminder' then
+    v_authorized :=
+      v_has_daily
+      and v_recipient_confirmed
+      and v_recipient_email is not null
+      and not v_profile.is_suspended
+      and v_daily.daily_enabled
+      and exists (
+        select 1
+        from pg_catalog.pg_timezone_names tz
+        where tz.name = v_daily.timezone
+      )
+      and v_job.delivery_key =
+        'daily:' || timezone(v_daily.timezone, v_job.scheduled_for)::date::text
+      and v_job.scheduled_for = (
+        (
+          timezone(v_daily.timezone, v_job.scheduled_for)::date
+          + v_daily.reminder_time
+        ) at time zone v_daily.timezone
+      );
+  else
+    v_authorized :=
+      v_has_newsletter
+      and v_recipient_confirmed
+      and v_recipient_email is not null
+      and not v_profile.is_suspended
+      and v_newsletter.weekly_enabled
+      and v_newsletter.consented_at is not null
+      and exists (
+        select 1
+        from public.weekly_goodness_features f
+        where v_job.delivery_key = 'weekly:' || f.week_start::text
+      );
+  end if;
+
+  v_authorized := v_authorized
+    and not v_recipient_suppressed
+    and not v_soft_bounce_cooldown;
+
+  v_now := clock_timestamp();
+  if v_job.claim_expires_at <= v_now then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  if not v_authorized then
+    update public.delivery_ledger
+    set
+      state = 'cancelled',
+      cancelled_at = v_now,
+      claim_token = null,
+      claim_expires_at = null,
+      next_attempt_at = null,
+      error_code = case
+        when v_recipient_suppressed then 'provider_recipient_suppressed'
+        when v_soft_bounce_cooldown then 'provider_soft_bounce_cooldown'
+        else 'authorization_revoked'
+      end,
+      updated_at = v_now
+    where id = v_job.id
+      and state = 'claimed'
+      and claim_token = p_claim_token;
+
+    if not found then
+      raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+    end if;
+
+    return jsonb_build_object('outcome', 'cancelled');
+  end if;
+
+  v_started_at := coalesce(v_job.transport_started_at, v_now);
+
+  update public.delivery_ledger
+  set
+    transport_started_at = v_started_at,
+    updated_at = v_now
+  where id = v_job.id
+    and state = 'claimed'
+    and claim_token = p_claim_token
+  returning transport_started_at into v_started_at;
+
+  if not found then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  return jsonb_build_object(
+    'outcome', 'started',
+    'transport_started_at', v_started_at,
+    'recipient_email', v_recipient_email,
+    'transport_started_previously', v_transport_started_previously
+  );
+end;
+$$;
+
+revoke all privileges
+on function public.begin_delivery_transport(uuid, uuid)
+from public, anon, authenticated, service_role;
+grant execute
+on function public.begin_delivery_transport(uuid, uuid)
+to service_role;
+
+notify pgrst, 'reload schema';
+
+commit;
+
+-- Sample lease time only after the ledger row lock has been acquired.
+-- All claim-token transitions fail closed if the lease expires while waiting.
+
+begin;
+
+do $migration_026_preflight$
+declare
+  v_owner oid;
+begin
+  if to_regclass('public.delivery_ledger') is null
+     or to_regclass('public.delivery_provider_events') is null
+     or to_regclass('public.delivery_recipient_suppressions') is null
+     or to_regclass('public.delivery_recipient_soft_bounce_cooldowns') is null
+     or to_regclass('public.delivery_runtime_control') is null
+     or to_regclass('public.delivery_runtime_control_events') is null
+     or to_regprocedure('public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)') is null
+     or to_regprocedure('public.bind_pending_resend_provider_events()') is null
+     or to_regprocedure('public.delivery_is_enabled()') is null
+     or to_regprocedure('public.set_delivery_enabled(boolean,text)') is null
+     or to_regprocedure('public.get_delivery_switch_audit(integer)') is null
+     or to_regprocedure('public.release_delivery_claim(uuid,uuid,boolean)') is null
+     or to_regprocedure('public.begin_delivery_transport(uuid,uuid)') is null
+     or to_regprocedure('public.authorize_delivery_job(uuid,uuid)') is null
+     or to_regprocedure('public.retry_delivery_job(uuid,uuid,timestamp with time zone,text)') is null
+     or to_regprocedure('public.mark_delivery_sent(uuid,uuid,text)') is null
+     or to_regprocedure('public.mark_delivery_failed(uuid,uuid,text)') is null
+     or to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)') is null then
+    raise exception 'Migration 026 requires the complete migration 024/025 provider-event, suppression, kill-switch and delivery function state.';
+  end if;
+
+  if (select count(*) from public.delivery_runtime_control where singleton_id=true) <> 1
+     or exists (
+       select 1 from pg_class c
+       where c.oid in (to_regclass('public.delivery_runtime_control'),to_regclass('public.delivery_runtime_control_events'))
+         and not c.relrowsecurity
+     ) then
+    raise exception 'Migration 026 found missing singleton or RLS state in migration 025.';
+  end if;
+
+  if exists (
+    select 1 from (values
+      ('claim_token','uuid'),
+      ('claim_expires_at','timestamp with time zone'),
+      ('attempt_count','integer'),
+      ('last_attempt_at','timestamp with time zone'),
+      ('next_attempt_at','timestamp with time zone'),
+      ('transport_started_at','timestamp with time zone'),
+      ('provider_result_id','text')
+    ) required(column_name,expected_type)
+    where not exists (
+      select 1 from pg_attribute a
+      where a.attrelid=to_regclass('public.delivery_ledger')
+        and a.attname=required.column_name
+        and a.attnum>0 and not a.attisdropped
+        and format_type(a.atttypid,a.atttypmod)=required.expected_type
+    )
+  ) then
+    raise exception 'Migration 026 found missing or inconsistent delivery-ledger lease and provider-result columns.';
+  end if;
+
+  if pg_get_function_result(to_regprocedure('public.authorize_delivery_job(uuid,uuid)')) <> 'boolean'
+     or pg_get_function_result(to_regprocedure('public.retry_delivery_job(uuid,uuid,timestamp with time zone,text)')) <> 'boolean'
+     or pg_get_function_result(to_regprocedure('public.mark_delivery_sent(uuid,uuid,text)')) <> 'boolean'
+     or pg_get_function_result(to_regprocedure('public.mark_delivery_failed(uuid,uuid,text)')) <> 'boolean'
+     or pg_get_function_result(to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)')) not ilike '%job_id uuid%'
+     or pg_get_function_result(to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)')) not ilike '%user_id uuid%'
+     or pg_get_function_result(to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)')) not ilike '%kind text%'
+     or pg_get_function_result(to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)')) not ilike '%delivery_key text%'
+     or pg_get_function_result(to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)')) not ilike '%scheduled_for timestamp with time zone%'
+     or pg_get_function_result(to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)')) not ilike '%claim_token uuid%' then
+    raise exception 'Migration 026 found unexpected delivery claim function signatures or return contracts.';
+  end if;
+
+  if not exists (
+    select 1 from pg_trigger
+    where tgrelid=to_regclass('public.delivery_ledger')
+      and tgname='delivery_ledger_bind_pending_resend_events'
+      and tgfoid=to_regprocedure('public.bind_pending_resend_provider_events()')::oid
+      and not tgisinternal and tgenabled<>'D'
+  ) then
+    raise exception 'Migration 026 requires the migration 024 provider-event binding trigger.';
+  end if;
+
+  select proowner into v_owner from pg_proc where oid=to_regprocedure('public.delivery_is_enabled()');
+  if exists (
+    select 1 from pg_proc p
+    where p.oid in (
+      to_regprocedure('public.authorize_delivery_job(uuid,uuid)'),
+      to_regprocedure('public.retry_delivery_job(uuid,uuid,timestamp with time zone,text)'),
+      to_regprocedure('public.mark_delivery_sent(uuid,uuid,text)'),
+      to_regprocedure('public.mark_delivery_failed(uuid,uuid,text)'),
+      to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)'),
+      to_regprocedure('public.begin_delivery_transport(uuid,uuid)'),
+      to_regprocedure('public.release_delivery_claim(uuid,uuid,boolean)'),
+      to_regprocedure('public.set_delivery_enabled(boolean,text)'),
+      to_regprocedure('public.get_delivery_switch_audit(integer)')
+    )
+    and (not p.prosecdef or p.proowner<>v_owner or not coalesce(p.proconfig,'{}'::text[]) @> array['search_path=public, auth, pg_temp']::text[])
+  ) then
+    raise exception 'Migration 026 requires consistent SECURITY DEFINER ownership and fixed search paths.';
+  end if;
+
+  if not exists (
+    select 1 from pg_proc p
+    where p.oid=to_regprocedure('public.delivery_is_enabled()')
+      and p.prosecdef
+      and coalesce(p.proconfig,'{}'::text[]) @> array['search_path=public, pg_temp']::text[]
+  ) then
+    raise exception 'Migration 026 requires delivery_is_enabled to remain SECURITY DEFINER with its fixed search path.';
+  end if;
+
+  if not exists (
+    select 1 from pg_proc p
+    where p.oid=to_regprocedure('public.delivery_is_enabled()')
+      and p.prosecdef
+      and coalesce(p.proconfig,'{}'::text[]) @> array['search_path=public, pg_temp']::text[]
+  ) then
+    raise exception 'Migration 026 requires delivery_is_enabled to remain SECURITY DEFINER with its fixed search path.';
+  end if;
+
+  if has_function_privilege('anon','public.authorize_delivery_job(uuid,uuid)','EXECUTE')
+     or has_function_privilege('authenticated','public.authorize_delivery_job(uuid,uuid)','EXECUTE')
+     or not has_function_privilege('service_role','public.authorize_delivery_job(uuid,uuid)','EXECUTE')
+     or has_function_privilege('anon','public.retry_delivery_job(uuid,uuid,timestamp with time zone,text)','EXECUTE')
+     or has_function_privilege('authenticated','public.retry_delivery_job(uuid,uuid,timestamp with time zone,text)','EXECUTE')
+     or not has_function_privilege('service_role','public.retry_delivery_job(uuid,uuid,timestamp with time zone,text)','EXECUTE')
+     or has_function_privilege('anon','public.mark_delivery_sent(uuid,uuid,text)','EXECUTE')
+     or has_function_privilege('authenticated','public.mark_delivery_sent(uuid,uuid,text)','EXECUTE')
+     or not has_function_privilege('service_role','public.mark_delivery_sent(uuid,uuid,text)','EXECUTE')
+     or has_function_privilege('anon','public.mark_delivery_failed(uuid,uuid,text)','EXECUTE')
+     or has_function_privilege('authenticated','public.mark_delivery_failed(uuid,uuid,text)','EXECUTE')
+     or not has_function_privilege('service_role','public.mark_delivery_failed(uuid,uuid,text)','EXECUTE')
+     or has_function_privilege('anon','public.claim_delivery_jobs(timestamp with time zone,integer)','EXECUTE')
+     or has_function_privilege('authenticated','public.claim_delivery_jobs(timestamp with time zone,integer)','EXECUTE')
+     or not has_function_privilege('service_role','public.claim_delivery_jobs(timestamp with time zone,integer)','EXECUTE')
+     or has_function_privilege('anon','public.begin_delivery_transport(uuid,uuid)','EXECUTE')
+     or has_function_privilege('authenticated','public.begin_delivery_transport(uuid,uuid)','EXECUTE')
+     or not has_function_privilege('service_role','public.begin_delivery_transport(uuid,uuid)','EXECUTE')
+     or has_function_privilege('anon','public.release_delivery_claim(uuid,uuid,boolean)','EXECUTE')
+     or has_function_privilege('authenticated','public.release_delivery_claim(uuid,uuid,boolean)','EXECUTE')
+     or not has_function_privilege('service_role','public.release_delivery_claim(uuid,uuid,boolean)','EXECUTE')
+     or has_function_privilege('anon','public.set_delivery_enabled(boolean,text)','EXECUTE')
+     or not has_function_privilege('authenticated','public.set_delivery_enabled(boolean,text)','EXECUTE')
+     or has_function_privilege('service_role','public.set_delivery_enabled(boolean,text)','EXECUTE')
+     or has_function_privilege('anon','public.get_delivery_switch_audit(integer)','EXECUTE')
+     or not has_function_privilege('authenticated','public.get_delivery_switch_audit(integer)','EXECUTE')
+     or has_function_privilege('service_role','public.get_delivery_switch_audit(integer)','EXECUTE')
+     or has_function_privilege('anon','public.delivery_is_enabled()','EXECUTE')
+     or has_function_privilege('authenticated','public.delivery_is_enabled()','EXECUTE')
+     or not has_function_privilege('service_role','public.delivery_is_enabled()','EXECUTE') then
+    raise exception 'Migration 026 requires service-role-only claim transition privileges.';
+  end if;
+
+  if pg_get_functiondef(to_regprocedure('public.begin_delivery_transport(uuid,uuid)')) not ilike '%for share%'
+     or pg_get_functiondef(to_regprocedure('public.begin_delivery_transport(uuid,uuid)')) not ilike '%delivery_runtime_control%'
+     or pg_get_functiondef(to_regprocedure('public.begin_delivery_transport(uuid,uuid)')) not ilike '%transport_started_previously%' then
+    raise exception 'Migration 026 requires switch-serialized transport authorization and the stable response contract.';
+  end if;
+end;
+$migration_026_preflight$;
+
+create or replace function public.authorize_delivery_job(
+  p_job_id uuid,
+  p_claim_token uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+declare
+  v_job public.delivery_ledger%rowtype;
+  v_authorized boolean := false;
+  v_now timestamptz;
+begin
+  if p_job_id is null or p_claim_token is null then
+    raise exception 'A job ID and claim token are required.' using errcode = '22023';
+  end if;
+
+  select * into v_job
+  from public.delivery_ledger dl
+  where dl.id = p_job_id
+  for update;
+
+  v_now := clock_timestamp();
+
+  if not found
+     or v_job.state <> 'claimed'
+     or v_job.claim_token is distinct from p_claim_token
+     or v_job.claim_expires_at is null
+     or v_job.claim_expires_at <= v_now then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  if v_job.kind = 'daily_reminder' then
+    select exists (
+      select 1
+      from public.daily_reminder_preferences drp
+      join public.profiles p
+        on p.user_id = drp.user_id
+       and p.is_suspended = false
+      join pg_catalog.pg_timezone_names tz
+        on tz.name = drp.timezone
+      where drp.user_id = v_job.user_id
+        and drp.daily_enabled = true
+        and v_job.delivery_key =
+          'daily:' || timezone(drp.timezone, v_job.scheduled_for)::date::text
+        and v_job.scheduled_for = (
+          (
+            timezone(drp.timezone, v_job.scheduled_for)::date
+            + drp.reminder_time
+          ) at time zone drp.timezone
+        )
+    ) into v_authorized;
+  elsif v_job.kind = 'weekly_newsletter' then
+    select exists (
+      select 1
+      from public.newsletter_preferences np
+      join public.profiles p
+        on p.user_id = np.user_id
+       and p.is_suspended = false
+      join auth.users u
+        on u.id = np.user_id
+       and u.email_confirmed_at is not null
+       and nullif(btrim(u.email), '') is not null
+      join public.weekly_goodness_features f
+        on v_job.delivery_key = 'weekly:' || f.week_start::text
+      where np.user_id = v_job.user_id
+        and np.weekly_enabled = true
+        and np.consented_at is not null
+    ) into v_authorized;
+  else
+    raise exception 'Unsupported delivery kind.' using errcode = '22023';
+  end if;
+
+  v_now := clock_timestamp();
+  if v_job.claim_expires_at <= v_now then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  if not v_authorized then
+    update public.delivery_ledger
+    set
+      state = 'cancelled',
+      cancelled_at = v_now,
+      claim_token = null,
+      claim_expires_at = null,
+      next_attempt_at = null,
+      error_code = 'authorization_revoked',
+      updated_at = v_now
+    where id = v_job.id
+      and state = 'claimed'
+      and claim_token = p_claim_token
+      and claim_expires_at > v_now;
+
+    if not found then
+      raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+    end if;
+
+    return false;
+  end if;
+
+  return true;
+end;
+$$;
+
+revoke all privileges
+on function public.authorize_delivery_job(uuid, uuid)
+from public, anon, authenticated;
+grant execute
+on function public.authorize_delivery_job(uuid, uuid)
+to service_role;
+
+create or replace function public.retry_delivery_job(
+  p_job_id uuid,
+  p_claim_token uuid,
+  p_retry_at timestamptz,
+  p_error_code text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+declare
+  v_job public.delivery_ledger%rowtype;
+  v_error_code text := btrim(coalesce(p_error_code, ''));
+  v_now timestamptz;
+begin
+  if p_job_id is null or p_claim_token is null or p_retry_at is null then
+    raise exception 'A job ID, claim token, and retry time are required.' using errcode = '22023';
+  end if;
+
+  if char_length(v_error_code) < 1 or char_length(v_error_code) > 100 then
+    raise exception 'A bounded error code is required.' using errcode = '22023';
+  end if;
+
+  select * into v_job
+  from public.delivery_ledger dl
+  where dl.id = p_job_id
+  for update;
+
+  v_now := clock_timestamp();
+
+  if p_retry_at <= v_now
+     or p_retry_at > v_now + interval '24 hours' then
+    raise exception 'Retry time must be within the next 24 hours.' using errcode = '22023';
+  end if;
+
+  if not found
+     or v_job.state <> 'claimed'
+     or v_job.claim_token is distinct from p_claim_token
+     or v_job.claim_expires_at is null
+     or v_job.claim_expires_at <= v_now then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  if v_job.attempt_count >= 5 then
+    update public.delivery_ledger
+    set
+      state = 'failed',
+      failed_at = v_now,
+      claim_token = null,
+      claim_expires_at = null,
+      next_attempt_at = null,
+      error_code = 'retry_exhausted',
+      updated_at = v_now
+    where id = v_job.id
+      and state = 'claimed'
+      and claim_token = p_claim_token
+      and claim_expires_at > v_now;
+
+    if not found then
+      raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+    end if;
+    return false;
+  end if;
+
+  update public.delivery_ledger
+  set
+    state = 'queued',
+    claim_token = null,
+    claim_expires_at = null,
+    next_attempt_at = p_retry_at,
+    error_code = v_error_code,
+    updated_at = v_now
+  where id = v_job.id
+    and state = 'claimed'
+    and claim_token = p_claim_token
+    and claim_expires_at > v_now;
+
+  if not found then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  return true;
+end;
+$$;
+
+revoke all privileges
+on function public.retry_delivery_job(uuid, uuid, timestamptz, text)
+from public, anon, authenticated;
+grant execute
+on function public.retry_delivery_job(uuid, uuid, timestamptz, text)
+to service_role;
+
+create or replace function public.mark_delivery_sent(
+  p_job_id uuid,
+  p_claim_token uuid,
+  p_provider_result_id text default null
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+declare
+  v_job public.delivery_ledger%rowtype;
+  v_now timestamptz;
+  v_provider_result_id text := nullif(btrim(p_provider_result_id), '');
+begin
+  if p_job_id is null or p_claim_token is null then
+    raise exception 'A job ID and claim token are required.' using errcode = '22023';
+  end if;
+  if v_provider_result_id is not null and char_length(v_provider_result_id) > 255 then
+    raise exception 'Provider result identifier is too long.' using errcode = '22023';
+  end if;
+
+  select * into v_job
+  from public.delivery_ledger
+  where id = p_job_id
+  for update;
+
+  v_now := clock_timestamp();
+
+  if not found
+     or v_job.state <> 'claimed'
+     or v_job.claim_token is distinct from p_claim_token
+     or v_job.claim_expires_at is null
+     or v_job.claim_expires_at <= v_now then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  update public.delivery_ledger
+  set
+    state = 'sent',
+    sent_at = v_now,
+    claim_token = null,
+    claim_expires_at = null,
+    next_attempt_at = null,
+    provider_result_id = v_provider_result_id,
+    error_code = null,
+    updated_at = v_now
+  where id = v_job.id
+    and state = 'claimed'
+    and claim_token = p_claim_token
+    and claim_expires_at > v_now;
+
+  if not found then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  return true;
+end;
+$$;
+
+revoke all privileges
+on function public.mark_delivery_sent(uuid, uuid, text)
+from public, anon, authenticated;
+grant execute
+on function public.mark_delivery_sent(uuid, uuid, text)
+to service_role;
+
+create or replace function public.mark_delivery_failed(
+  p_job_id uuid,
+  p_claim_token uuid,
+  p_error_code text
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+declare
+  v_job public.delivery_ledger%rowtype;
+  v_error_code text := btrim(coalesce(p_error_code, ''));
+  v_now timestamptz;
+begin
+  if p_job_id is null or p_claim_token is null then
+    raise exception 'A job ID and claim token are required.' using errcode = '22023';
+  end if;
+  if char_length(v_error_code) < 1 or char_length(v_error_code) > 100 then
+    raise exception 'A bounded error code is required.' using errcode = '22023';
+  end if;
+
+  select * into v_job
+  from public.delivery_ledger
+  where id = p_job_id
+  for update;
+
+  v_now := clock_timestamp();
+
+  if not found
+     or v_job.state <> 'claimed'
+     or v_job.claim_token is distinct from p_claim_token
+     or v_job.claim_expires_at is null
+     or v_job.claim_expires_at <= v_now then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  update public.delivery_ledger
+  set
+    state = 'failed',
+    failed_at = v_now,
+    claim_token = null,
+    claim_expires_at = null,
+    next_attempt_at = null,
+    error_code = v_error_code,
+    updated_at = v_now
+  where id = v_job.id
+    and state = 'claimed'
+    and claim_token = p_claim_token
+    and claim_expires_at > v_now;
+
+  if not found then
+    raise exception 'Delivery claim is not authorized.' using errcode = '42501';
+  end if;
+
+  return true;
+end;
+$$;
+
+revoke all privileges
+on function public.mark_delivery_failed(uuid, uuid, text)
+from public, anon, authenticated;
+grant execute
+on function public.mark_delivery_failed(uuid, uuid, text)
+to service_role;
+
+create or replace function public.claim_delivery_jobs(
+  p_now timestamptz default now(),
+  p_limit integer default 100
+)
+returns table (
+  job_id uuid,
+  user_id uuid,
+  kind text,
+  delivery_key text,
+  scheduled_for timestamptz,
+  claim_token uuid
+)
+language plpgsql
+security definer
+set search_path = public, auth, pg_temp
+as $$
+begin
+  if p_now is null then
+    raise exception 'A claim timestamp is required.' using errcode = '22023';
+  end if;
+  if p_limit is null or p_limit < 1 or p_limit > 1000 then
+    raise exception 'p_limit must be between 1 and 1000.' using errcode = '22023';
+  end if;
+
+  update public.delivery_ledger dl
+  set
+    state = 'failed',
+    failed_at = clock_timestamp(),
+    claim_token = null,
+    claim_expires_at = null,
+    next_attempt_at = null,
+    error_code = 'retry_exhausted',
+    updated_at = clock_timestamp()
+  where dl.state = 'claimed'
+    and dl.claim_expires_at is not null
+    and dl.claim_expires_at <= clock_timestamp()
+    and dl.attempt_count >= 5;
+
+  return query
+  with picked as (
+    select dl.id
+    from public.delivery_ledger dl
+    where (
+        dl.state = 'queued'
+        and coalesce(dl.next_attempt_at, dl.scheduled_for) <= p_now
+        and dl.attempt_count < 5
+      )
+      or (
+        dl.state = 'claimed'
+        and dl.claim_expires_at is not null
+        and dl.claim_expires_at <= clock_timestamp()
+        and dl.attempt_count < 5
+      )
+    order by
+      coalesce(dl.next_attempt_at, dl.scheduled_for),
+      dl.created_at,
+      dl.id
+    for update skip locked
+    limit p_limit
+  ), claimed as (
+    update public.delivery_ledger dl
+    set
+      state = 'claimed',
+      claim_token = gen_random_uuid(),
+      claimed_at = claim_now.locked_at,
+      claim_expires_at = claim_now.locked_at + interval '5 minutes',
+      attempt_count = dl.attempt_count + 1,
+      last_attempt_at = claim_now.locked_at,
+      next_attempt_at = null,
+      error_code = null,
+      updated_at = claim_now.locked_at
+    from picked
+    cross join lateral (select clock_timestamp() as locked_at) claim_now
+    where dl.id = picked.id
+    returning
+      dl.id,
+      dl.user_id,
+      dl.kind,
+      dl.delivery_key,
+      dl.scheduled_for,
+      dl.claim_token
+  )
+  select
+    claimed.id,
+    claimed.user_id,
+    claimed.kind,
+    claimed.delivery_key,
+    claimed.scheduled_for,
+    claimed.claim_token
+  from claimed;
+end;
+$$;
+
+revoke all privileges
+on function public.claim_delivery_jobs(timestamptz, integer)
+from public, anon, authenticated;
+grant execute
+on function public.claim_delivery_jobs(timestamptz, integer)
+to service_role;
+
+notify pgrst, 'reload schema';
+
+commit;
+

@@ -3,6 +3,162 @@
 
 begin;
 
+do $migration_026_preflight$
+declare
+  v_owner oid;
+begin
+  if to_regclass('public.delivery_ledger') is null
+     or to_regclass('public.delivery_provider_events') is null
+     or to_regclass('public.delivery_recipient_suppressions') is null
+     or to_regclass('public.delivery_recipient_soft_bounce_cooldowns') is null
+     or to_regclass('public.delivery_runtime_control') is null
+     or to_regclass('public.delivery_runtime_control_events') is null
+     or to_regprocedure('public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)') is null
+     or to_regprocedure('public.bind_pending_resend_provider_events()') is null
+     or to_regprocedure('public.delivery_is_enabled()') is null
+     or to_regprocedure('public.set_delivery_enabled(boolean,text)') is null
+     or to_regprocedure('public.get_delivery_switch_audit(integer)') is null
+     or to_regprocedure('public.release_delivery_claim(uuid,uuid,boolean)') is null
+     or to_regprocedure('public.begin_delivery_transport(uuid,uuid)') is null
+     or to_regprocedure('public.authorize_delivery_job(uuid,uuid)') is null
+     or to_regprocedure('public.retry_delivery_job(uuid,uuid,timestamp with time zone,text)') is null
+     or to_regprocedure('public.mark_delivery_sent(uuid,uuid,text)') is null
+     or to_regprocedure('public.mark_delivery_failed(uuid,uuid,text)') is null
+     or to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)') is null then
+    raise exception 'Migration 026 requires the complete migration 024/025 provider-event, suppression, kill-switch and delivery function state.';
+  end if;
+
+  if (select count(*) from public.delivery_runtime_control where singleton_id=true) <> 1
+     or exists (
+       select 1 from pg_class c
+       where c.oid in (to_regclass('public.delivery_runtime_control'),to_regclass('public.delivery_runtime_control_events'))
+         and not c.relrowsecurity
+     ) then
+    raise exception 'Migration 026 found missing singleton or RLS state in migration 025.';
+  end if;
+
+  if exists (
+    select 1 from (values
+      ('claim_token','uuid'),
+      ('claim_expires_at','timestamp with time zone'),
+      ('attempt_count','integer'),
+      ('last_attempt_at','timestamp with time zone'),
+      ('next_attempt_at','timestamp with time zone'),
+      ('transport_started_at','timestamp with time zone'),
+      ('provider_result_id','text')
+    ) required(column_name,expected_type)
+    where not exists (
+      select 1 from pg_attribute a
+      where a.attrelid=to_regclass('public.delivery_ledger')
+        and a.attname=required.column_name
+        and a.attnum>0 and not a.attisdropped
+        and format_type(a.atttypid,a.atttypmod)=required.expected_type
+    )
+  ) then
+    raise exception 'Migration 026 found missing or inconsistent delivery-ledger lease and provider-result columns.';
+  end if;
+
+  if pg_get_function_result(to_regprocedure('public.authorize_delivery_job(uuid,uuid)')) <> 'boolean'
+     or pg_get_function_result(to_regprocedure('public.retry_delivery_job(uuid,uuid,timestamp with time zone,text)')) <> 'boolean'
+     or pg_get_function_result(to_regprocedure('public.mark_delivery_sent(uuid,uuid,text)')) <> 'boolean'
+     or pg_get_function_result(to_regprocedure('public.mark_delivery_failed(uuid,uuid,text)')) <> 'boolean'
+     or pg_get_function_result(to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)')) not ilike '%job_id uuid%'
+     or pg_get_function_result(to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)')) not ilike '%user_id uuid%'
+     or pg_get_function_result(to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)')) not ilike '%kind text%'
+     or pg_get_function_result(to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)')) not ilike '%delivery_key text%'
+     or pg_get_function_result(to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)')) not ilike '%scheduled_for timestamp with time zone%'
+     or pg_get_function_result(to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)')) not ilike '%claim_token uuid%' then
+    raise exception 'Migration 026 found unexpected delivery claim function signatures or return contracts.';
+  end if;
+
+  if not exists (
+    select 1 from pg_trigger
+    where tgrelid=to_regclass('public.delivery_ledger')
+      and tgname='delivery_ledger_bind_pending_resend_events'
+      and tgfoid=to_regprocedure('public.bind_pending_resend_provider_events()')::oid
+      and not tgisinternal and tgenabled<>'D'
+  ) then
+    raise exception 'Migration 026 requires the migration 024 provider-event binding trigger.';
+  end if;
+
+  select proowner into v_owner from pg_proc where oid=to_regprocedure('public.delivery_is_enabled()');
+  if exists (
+    select 1 from pg_proc p
+    where p.oid in (
+      to_regprocedure('public.authorize_delivery_job(uuid,uuid)'),
+      to_regprocedure('public.retry_delivery_job(uuid,uuid,timestamp with time zone,text)'),
+      to_regprocedure('public.mark_delivery_sent(uuid,uuid,text)'),
+      to_regprocedure('public.mark_delivery_failed(uuid,uuid,text)'),
+      to_regprocedure('public.claim_delivery_jobs(timestamp with time zone,integer)'),
+      to_regprocedure('public.begin_delivery_transport(uuid,uuid)'),
+      to_regprocedure('public.release_delivery_claim(uuid,uuid,boolean)'),
+      to_regprocedure('public.set_delivery_enabled(boolean,text)'),
+      to_regprocedure('public.get_delivery_switch_audit(integer)')
+    )
+    and (not p.prosecdef or p.proowner<>v_owner or not coalesce(p.proconfig,'{}'::text[]) @> array['search_path=public, auth, pg_temp']::text[])
+  ) then
+    raise exception 'Migration 026 requires consistent SECURITY DEFINER ownership and fixed search paths.';
+  end if;
+
+  if not exists (
+    select 1 from pg_proc p
+    where p.oid=to_regprocedure('public.delivery_is_enabled()')
+      and p.prosecdef
+      and coalesce(p.proconfig,'{}'::text[]) @> array['search_path=public, pg_temp']::text[]
+  ) then
+    raise exception 'Migration 026 requires delivery_is_enabled to remain SECURITY DEFINER with its fixed search path.';
+  end if;
+
+  if not exists (
+    select 1 from pg_proc p
+    where p.oid=to_regprocedure('public.delivery_is_enabled()')
+      and p.prosecdef
+      and coalesce(p.proconfig,'{}'::text[]) @> array['search_path=public, pg_temp']::text[]
+  ) then
+    raise exception 'Migration 026 requires delivery_is_enabled to remain SECURITY DEFINER with its fixed search path.';
+  end if;
+
+  if has_function_privilege('anon','public.authorize_delivery_job(uuid,uuid)','EXECUTE')
+     or has_function_privilege('authenticated','public.authorize_delivery_job(uuid,uuid)','EXECUTE')
+     or not has_function_privilege('service_role','public.authorize_delivery_job(uuid,uuid)','EXECUTE')
+     or has_function_privilege('anon','public.retry_delivery_job(uuid,uuid,timestamp with time zone,text)','EXECUTE')
+     or has_function_privilege('authenticated','public.retry_delivery_job(uuid,uuid,timestamp with time zone,text)','EXECUTE')
+     or not has_function_privilege('service_role','public.retry_delivery_job(uuid,uuid,timestamp with time zone,text)','EXECUTE')
+     or has_function_privilege('anon','public.mark_delivery_sent(uuid,uuid,text)','EXECUTE')
+     or has_function_privilege('authenticated','public.mark_delivery_sent(uuid,uuid,text)','EXECUTE')
+     or not has_function_privilege('service_role','public.mark_delivery_sent(uuid,uuid,text)','EXECUTE')
+     or has_function_privilege('anon','public.mark_delivery_failed(uuid,uuid,text)','EXECUTE')
+     or has_function_privilege('authenticated','public.mark_delivery_failed(uuid,uuid,text)','EXECUTE')
+     or not has_function_privilege('service_role','public.mark_delivery_failed(uuid,uuid,text)','EXECUTE')
+     or has_function_privilege('anon','public.claim_delivery_jobs(timestamp with time zone,integer)','EXECUTE')
+     or has_function_privilege('authenticated','public.claim_delivery_jobs(timestamp with time zone,integer)','EXECUTE')
+     or not has_function_privilege('service_role','public.claim_delivery_jobs(timestamp with time zone,integer)','EXECUTE')
+     or has_function_privilege('anon','public.begin_delivery_transport(uuid,uuid)','EXECUTE')
+     or has_function_privilege('authenticated','public.begin_delivery_transport(uuid,uuid)','EXECUTE')
+     or not has_function_privilege('service_role','public.begin_delivery_transport(uuid,uuid)','EXECUTE')
+     or has_function_privilege('anon','public.release_delivery_claim(uuid,uuid,boolean)','EXECUTE')
+     or has_function_privilege('authenticated','public.release_delivery_claim(uuid,uuid,boolean)','EXECUTE')
+     or not has_function_privilege('service_role','public.release_delivery_claim(uuid,uuid,boolean)','EXECUTE')
+     or has_function_privilege('anon','public.set_delivery_enabled(boolean,text)','EXECUTE')
+     or not has_function_privilege('authenticated','public.set_delivery_enabled(boolean,text)','EXECUTE')
+     or has_function_privilege('service_role','public.set_delivery_enabled(boolean,text)','EXECUTE')
+     or has_function_privilege('anon','public.get_delivery_switch_audit(integer)','EXECUTE')
+     or not has_function_privilege('authenticated','public.get_delivery_switch_audit(integer)','EXECUTE')
+     or has_function_privilege('service_role','public.get_delivery_switch_audit(integer)','EXECUTE')
+     or has_function_privilege('anon','public.delivery_is_enabled()','EXECUTE')
+     or has_function_privilege('authenticated','public.delivery_is_enabled()','EXECUTE')
+     or not has_function_privilege('service_role','public.delivery_is_enabled()','EXECUTE') then
+    raise exception 'Migration 026 requires service-role-only claim transition privileges.';
+  end if;
+
+  if pg_get_functiondef(to_regprocedure('public.begin_delivery_transport(uuid,uuid)')) not ilike '%for share%'
+     or pg_get_functiondef(to_regprocedure('public.begin_delivery_transport(uuid,uuid)')) not ilike '%delivery_runtime_control%'
+     or pg_get_functiondef(to_regprocedure('public.begin_delivery_transport(uuid,uuid)')) not ilike '%transport_started_previously%' then
+    raise exception 'Migration 026 requires switch-serialized transport authorization and the stable response contract.';
+  end if;
+end;
+$migration_026_preflight$;
+
 create or replace function public.authorize_delivery_job(
   p_job_id uuid,
   p_claim_token uuid

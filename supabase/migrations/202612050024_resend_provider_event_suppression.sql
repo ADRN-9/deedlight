@@ -3,21 +3,67 @@
 
 begin;
 
-do $$
+do $migration_024_preflight$
+declare
+  v_transport_definition text;
 begin
   if to_regprocedure('public.begin_delivery_transport(uuid,uuid)') is null
      or to_regclass('public.delivery_ledger') is null
-     or to_regclass('auth.users') is null then
-    raise exception 'Provider event suppression requires atomic delivery authorization migration 023.';
+     or to_regclass('auth.users') is null
+     or exists (
+       select 1 from (values
+         ('provider_result_id'),
+         ('transport_started_at'),
+         ('claim_token'),
+         ('claim_expires_at'),
+         ('state'),
+         ('user_id')
+       ) required(column_name)
+       where not exists (
+         select 1 from pg_attribute a
+         where a.attrelid=to_regclass('public.delivery_ledger')
+           and a.attname=required.column_name
+           and a.attnum>0 and not a.attisdropped
+       )
+     ) then
+    raise exception 'Migration 024 requires the complete atomic delivery authorization migration 023.';
   end if;
 
   if to_regclass('public.delivery_provider_events') is not null
      or to_regclass('public.delivery_recipient_suppressions') is not null
-     or to_regprocedure('public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)') is not null then
-    raise exception 'Provider event suppression is already or partially applied.';
+     or to_regclass('public.delivery_recipient_soft_bounce_cooldowns') is not null
+     or to_regclass('public.delivery_ledger_provider_result_id_unique') is not null
+     or to_regprocedure('public.apply_resend_provider_event_effects(uuid)') is not null
+     or to_regprocedure('public.bind_pending_resend_provider_events()') is not null
+     or to_regprocedure('public.record_resend_provider_event(text,text,text,text,text,timestamp with time zone)') is not null
+     or exists (select 1 from pg_trigger where tgrelid=to_regclass('public.delivery_ledger') and tgname='delivery_ledger_bind_pending_resend_events' and not tgisinternal) then
+    raise exception 'Migration 024 refuses an already or partially installed provider-event suppression state.';
+  end if;
+
+  if to_regclass('public.delivery_runtime_control') is not null
+     or to_regclass('public.delivery_runtime_control_events') is not null
+     or to_regprocedure('public.set_delivery_enabled(boolean,text)') is not null
+     or to_regprocedure('public.get_delivery_switch_audit(integer)') is not null
+     or to_regprocedure('public.delivery_is_enabled()') is not null
+     or to_regprocedure('public.release_delivery_claim(uuid,uuid,boolean)') is not null then
+    raise exception 'Migration 024 refuses conflicting or partially installed migration 025 kill-switch state.';
+  end if;
+
+  select pg_get_functiondef(to_regprocedure('public.begin_delivery_transport(uuid,uuid)')) into v_transport_definition;
+  if v_transport_definition ~* '(delivery_is_enabled|delivery_runtime_control)' then
+    raise exception 'Migration 024 refuses a switch-aware transport implementation from migration 025.';
+  end if;
+
+  if exists (
+    select provider_result_id from public.delivery_ledger
+    where provider_result_id is not null
+    group by provider_result_id having count(*) > 1
+  ) then
+    raise exception 'Migration 024 cannot create its unique provider-result index: duplicate non-null provider_result_id values exist.'
+      using errcode = '23505';
   end if;
 end;
-$$;
+$migration_024_preflight$;
 
 create table public.delivery_provider_events (
   id uuid primary key default gen_random_uuid(),
@@ -403,6 +449,7 @@ declare
   v_authorized boolean := false;
   v_recipient_suppressed boolean := false;
   v_soft_bounce_cooldown boolean := false;
+  v_transport_started_previously boolean := false;
   v_now timestamptz;
   v_started_at timestamptz;
   v_recipient_email text;
@@ -474,6 +521,7 @@ begin
     raise exception 'Delivery claim is not authorized.' using errcode = '42501';
   end if;
 
+  v_transport_started_previously := v_job.transport_started_at is not null;
   v_now := clock_timestamp();
   if v_job.claim_expires_at <= v_now then
     raise exception 'Delivery claim is not authorized.' using errcode = '42501';
@@ -584,7 +632,8 @@ begin
   return jsonb_build_object(
     'outcome', 'started',
     'transport_started_at', v_started_at,
-    'recipient_email', v_recipient_email
+    'recipient_email', v_recipient_email,
+    'transport_started_previously', v_transport_started_previously
   );
 end;
 $$;
