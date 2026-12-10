@@ -413,7 +413,7 @@ function analyzeShell(root, source, label, visited, packageScripts, stack) {
       const parsed=parsePsqlArguments(args.slice(1),label);
       inspectSql(root,safeFile(root,parsed.sql,label),new Set());
     } else if(base==="npx") {
-      const target=args.find(x=>!x.startsWith("-")&&!/^\d/.test(x));
+      const target=args.slice(1).find(x=>!x.startsWith("-")&&!/^\d/.test(x));
       if(!["tsc","opennextjs-cloudflare"].includes(target))fail("Unsupported npx executable in "+label+": "+target);
     }
   }
