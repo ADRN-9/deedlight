@@ -30,7 +30,7 @@ $$;
 
 -- Derive the current UTC ISO week so the positive claim remains live at test time.
 set role service_role;
-do $
+do $$
 declare
   v_now timestamptz := clock_timestamp();
   v_week_start date;
