@@ -224,6 +224,30 @@ function analyzeScript(root, file, visited) {
   if ([".py", ".rb", ".ps1", ".cmd", ".bat"].includes(ext)) fail("Unsupported referenced script language (fail closed): " + path.relative(root, file));
   analyzeShell(root, source, path.relative(root, file), visited, null, []);
 }
+function inspectSql(root, file, visited) {
+  const absolute = safeFile(root, path.relative(root, file), path.relative(root, file));
+  if (visited.has(absolute)) return;
+  visited.add(absolute);
+  const source = read(absolute);
+  if (/\bCOPY\b[\s\S]{0,500}\bPROGRAM\b/i.test(source) ||
+      /\b(?:dblink|postgres_fdw|http_get|http_post|pg_read_file|pg_write_file|lo_import|lo_export)\b/i.test(source)) {
+    fail("SQL file contains an external process, network, or filesystem execution surface: " + path.relative(root, absolute));
+  }
+  for (const line of source.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("\\")) continue;
+    const match = trimmed.match(/^\\ir\s+([^\s]+)$/i);
+    if (!match) fail("Unsupported psql meta-command in " + path.relative(root, absolute) + ": " + trimmed);
+    const target = match[1];
+    if (target.includes("$") || target.includes("{") || target.includes("}") || path.isAbsolute(target)) fail("Dynamic/absolute SQL include in " + path.relative(root, absolute));
+    const included = path.resolve(path.dirname(absolute), target);
+    const relative = path.relative(root, included).split(path.sep).join("/");
+    if (!/^scripts\/test-[a-z0-9-]+\.sql$/i.test(relative) &&
+        !/^supabase\/migrations\/[a-z0-9._-]+\.sql$/i.test(relative)) fail("SQL include escapes the approved test/migration trees: " + relative);
+    inspectSql(root, included, visited);
+  }
+}
+
 function analyzeShell(root, source, label, visited, packageScripts, stack) {
   const substitutions = [...source.matchAll(/\$\(([^()]*)\)/g)];
   if (source.includes("$(") && !substitutions.length) fail("Nested/unsupported command substitution in " + label);
@@ -289,7 +313,7 @@ function analyzeShell(root, source, label, visited, packageScripts, stack) {
       const sql = i < 0 ? "" : args[i + 1] || "";
       if (!["127.0.0.1", "localhost", "::1"].includes(host) || port !== "5432" || !/_test$/i.test(database)) fail("psql must target an explicit loopback disposable *_test database in " + label);
       if (!/^scripts\/test-[a-z0-9-]+\.sql$/i.test(sql)) fail("psql restricted to disposable test SQL in " + label);
-      safeFile(root, sql, label);
+      inspectSql(root, safeFile(root, sql, label), new Set());
     } else if (base === "npx") {
       const target = args.find(a => !a.startsWith("-") && !/^\d/.test(a));
       if (!["tsc", "opennextjs-cloudflare"].includes(target)) fail("Unsupported npx executable in " + label + ": " + target);

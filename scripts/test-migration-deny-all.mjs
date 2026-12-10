@@ -102,6 +102,33 @@ test("follows line-continued local script commands", () => {
     "scripts/migrate.mjs": "import 'node:child_process';\n",
   }, /Child-process module/);
 });
+test("follows psql includes only through local disposable test and migration SQL", () => {
+  const root = fixture({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: psql --host 127.0.0.1 --port 5432 --dbname deedlight_test --file scripts/test-run.sql\n",
+    "scripts/test-run.sql": "\\ir ../supabase/migrations/20260101_test_fixture.sql\n",
+    "supabase/migrations/20260101_test_fixture.sql": "select 1;\n",
+  });
+  try { assert.deepEqual(verifyRepository(root), { workflows: 1, actions: 0, scripts: 0 }); }
+  finally { rmSync(root, { recursive: true, force: true }); }
+});
+test("rejects psql connection changes and shell escapes in SQL includes", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: psql --host 127.0.0.1 --port 5432 --dbname deedlight_test --file scripts/test-run.sql\n",
+    "scripts/test-run.sql": "\\connect production\n",
+  }, /Unsupported psql meta-command/);
+});
+test("rejects psql includes outside the checked-in test and migration trees", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: psql --host 127.0.0.1 --port 5432 --dbname deedlight_test --file scripts/test-run.sql\n",
+    "scripts/test-run.sql": "\\ir ../../.github/workflows/main.yml\n",
+  }, /SQL include escapes/);
+});
+test("rejects psql commands that target a remote database", () => {
+  rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: psql --host db.example.com --port 5432 --dbname deedlight_test --file scripts/test-run.sql\n",
+    "scripts/test-run.sql": "select 1;\n",
+  }, /loopback disposable/);
+});
 test("fails closed on eval and unsupported dynamic shell constructs", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: eval \"$MIGRATION_COMMAND\"\n",
