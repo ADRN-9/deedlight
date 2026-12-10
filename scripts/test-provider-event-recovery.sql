@@ -23,8 +23,8 @@ end;
 $provider_event_recovery_privileges$;
 
 
--- This suite follows test-provider-event-suppression.sql in the disposable
--- transport suite, which creates the member fixture used below.
+-- This helper is independently executable after the disposable schema
+-- migrations; the auth-user fixture uses the normal signup/profile trigger.
 
 do $provider_event_recovery$
 declare
@@ -313,4 +313,5 @@ select jsonb_build_object(
     )
   )
 ) as provider_event_recovery_behavior;
-\nrollback;\n
+
+rollback;
