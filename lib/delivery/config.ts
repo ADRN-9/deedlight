@@ -1,3 +1,7 @@
+import "server-only";
+
+import { getSupabaseServerIdentity } from "../supabase/config";
+
 export type DisabledDeliveryRuntimeConfig = {
   enabled: false;
 };
@@ -5,6 +9,8 @@ export type DisabledDeliveryRuntimeConfig = {
 export type EnabledDeliveryRuntimeConfig = {
   enabled: true;
   provider: "resend";
+  environment: "development" | "test" | "preview" | "production";
+  supabaseProjectRef: string;
   supabaseUrl: string;
   supabaseServiceRoleKey: string;
   resendApiKey: string;
@@ -18,9 +24,14 @@ export type DeliveryRuntimeConfig =
   | EnabledDeliveryRuntimeConfig;
 
 function requireValue(env: Record<string, string | undefined>, name: string) {
-  const value = env[name]?.trim();
-  if (!value) {
-    throw new Error(`Missing required delivery configuration: ${name}`);
+  const value = env[name];
+  if (
+    !value ||
+    value !== value.trim() ||
+    /[\r\n]/.test(value) ||
+    /(?:YOUR_|REPLACE_)/i.test(value)
+  ) {
+    throw new Error(`Missing or malformed delivery configuration: ${name}`);
   }
   return value;
 }
@@ -47,17 +58,15 @@ export function parseDeliveryRuntimeConfig(
     return { enabled: false };
   }
 
+  const identity = getSupabaseServerIdentity(env);
   const provider = requireValue(env, "DELIVERY_PROVIDER");
   if (provider !== "resend") {
     throw new Error("Unsupported delivery provider.");
   }
 
-  const supabaseUrl = requireHttpsOrigin(
-    requireValue(env, "SUPABASE_URL"),
-    "SUPABASE_URL",
-  );
-  if (!new URL(supabaseUrl).hostname.endsWith(".supabase.co")) {
-    throw new Error("SUPABASE_URL must be a Supabase project URL.");
+  const supabaseUrl = requireValue(env, "SUPABASE_URL");
+  if (supabaseUrl !== identity.url) {
+    throw new Error("Delivery Supabase URL does not match the validated project identity.");
   }
 
   const siteOrigin = requireHttpsOrigin(
@@ -83,7 +92,9 @@ export function parseDeliveryRuntimeConfig(
   return {
     enabled: true,
     provider,
-    supabaseUrl,
+    environment: identity.environment,
+    supabaseProjectRef: identity.projectRef,
+    supabaseUrl: identity.url,
     supabaseServiceRoleKey: requireValue(env, "SUPABASE_SERVICE_ROLE_KEY"),
     resendApiKey: requireValue(env, "RESEND_API_KEY"),
     fromEmail,

@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const route = read("app/api/webhooks/resend/route.ts");
+const webhookRuntime = read("lib/delivery/resend-webhook-runtime.ts");
+const serverSupabaseConfig = read("lib/supabase/config.ts");
 const parser = read("lib/delivery/resend-webhook.ts");
 const migration = read("supabase/migrations/202612050024_resend_provider_event_suppression.sql");
 const reconciliation = read("supabase/migrations/202612060027_delivery_dispatch_event_reconciliation.sql");
@@ -18,10 +20,14 @@ const expect = (condition, message) => assert.ok(condition, message);
 
 const handler = read("lib/delivery/resend-webhook-handler.ts");
 expect(route.includes("createResendWebhookHandler"), "Next route must delegate to the tested HTTP handler");
-expect(route.includes("record_resend_provider_event_correlated") && route.includes("p_delivery_ledger_id"), "verified webhook tags must reach the ledger-correlated persistence RPC");
+expect(webhookRuntime.includes("record_resend_provider_event_correlated") && webhookRuntime.includes("p_delivery_ledger_id"), "verified webhook tags must reach the ledger-correlated persistence RPC");
 expect(transport.includes("deedlight_ledger_id") && transport.includes("value: job.jobId"), "outbound requests must carry the stable delivery ledger ID as a provider tag");
 expect(parser.includes("deliveryLedgerId") && parser.includes("deedlight_ledger_id"), "signed webhook parsing must validate and expose the delivery ledger tag");
-expect(route.includes("const client = createClient") && route.includes("recordEvent: async (event)"), "Supabase service client must be created only after verified event parsing");
+expect(route.includes("createResendWebhookEventRecorder") && route.includes("createClient"), "Next route must delegate service-client construction to the validated recorder");
+expect(serverSupabaseConfig.includes('import "server-only"'), "server Supabase identity configuration must not enter browser bundles");
+expect(webhookRuntime.indexOf("getSupabaseServerIdentity(env)") < webhookRuntime.indexOf("return async (event)"), "webhook project identity must validate before the persistence callback is exposed");
+expect(webhookRuntime.indexOf("createServiceClient(identity.url") > webhookRuntime.indexOf("return async (event)"), "webhook service-role client must be deferred until a verified event reaches persistence");
+expect(!webhookRuntime.includes("DELIVERY_ENABLED"), "inbound suppression must remain independent of the outbound delivery switch");
 expect(handler.indexOf("verifyResendWebhookSignature") < handler.indexOf("dependencies.recordEvent"), "signature verification must precede database persistence");
 expect(handler.includes("request.body.getReader()"), "webhook request bodies must be streamed with a strict size bound");
 expect(handler.includes("payload: rawPayload"), "HMAC verification must use the original request bytes");

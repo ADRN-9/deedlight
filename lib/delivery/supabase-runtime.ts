@@ -1,4 +1,9 @@
+import "server-only";
+
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+
+import { resolveSupabaseProjectIdentity } from "../supabase/identity.ts";
+import { getTrustedSupabaseProjectRef } from "../supabase/trusted-project.ts";
 
 import type { EnabledDeliveryRuntimeConfig } from "./config.ts";
 import type {
@@ -163,8 +168,20 @@ export class SupabaseDeliveryRuntime implements DeliveryGateway {
 
 }
 
-export function createSupabaseDeliveryRuntime(config: EnabledDeliveryRuntimeConfig) {
-  const client = createClient(config.supabaseUrl, config.supabaseServiceRoleKey, {
+export function createSupabaseDeliveryRuntime(
+  config: EnabledDeliveryRuntimeConfig,
+  createServiceClient: typeof createClient = createClient,
+) {
+  const identity = resolveSupabaseProjectIdentity({
+    environment: config.environment,
+    expectedProjectRef: config.supabaseProjectRef,
+    trustedProjectRef: getTrustedSupabaseProjectRef(config.environment),
+    publicEnvironment: config.environment,
+    publicExpectedProjectRef: config.supabaseProjectRef,
+    url: config.supabaseUrl,
+    serverUrl: config.supabaseUrl,
+  });
+  const client = createServiceClient(identity.url, config.supabaseServiceRoleKey, {
     auth: {
       autoRefreshToken: false,
       detectSessionInUrl: false,

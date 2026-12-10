@@ -20,9 +20,18 @@ export type DeliverySchedulerSummary = {
   ignored: boolean;
 };
 
+type SchedulerRuntime = ReturnType<typeof createSupabaseDeliveryRuntime>;
+type SchedulerTransport = ReturnType<typeof createResendTransport>;
+
+export type DeliverySchedulerDependencies = {
+  createRuntime?: (config: Extract<ReturnType<typeof parseDeliveryRuntimeConfig>, { enabled: true }>) => SchedulerRuntime;
+  createTransport?: (config: { apiKey: string; fromEmail: string; siteOrigin: string }) => SchedulerTransport;
+};
+
 export async function runScheduledDelivery(
   env: Record<string, string | undefined>,
   input: { cron: string; scheduledTime: number },
+  dependencies: DeliverySchedulerDependencies = {},
 ): Promise<DeliverySchedulerSummary> {
   const summary: DeliverySchedulerSummary = {
     enabled: false,
@@ -54,8 +63,8 @@ export async function runScheduledDelivery(
     throw new Error("Scheduled delivery timestamp is invalid.");
   }
 
-  const runtime = createSupabaseDeliveryRuntime(config);
-  const transport = createResendTransport({
+  const runtime = (dependencies.createRuntime ?? createSupabaseDeliveryRuntime)(config);
+  const transport = (dependencies.createTransport ?? createResendTransport)({
     apiKey: config.resendApiKey,
     fromEmail: config.fromEmail,
     siteOrigin: config.siteOrigin,

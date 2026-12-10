@@ -18,9 +18,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
+      DEEDLIGHT_ENVIRONMENT: test
+      NEXT_PUBLIC_DEEDLIGHT_ENVIRONMENT: test
+      SUPABASE_EXPECTED_PROJECT_REF: aaaaaaaaaaaaaaaaaaaa
+      NEXT_PUBLIC_SUPABASE_EXPECTED_PROJECT_REF: aaaaaaaaaaaaaaaaaaaa
+      SUPABASE_URL: https://aaaaaaaaaaaaaaaaaaaa.supabase.co
       NEXT_PUBLIC_SITE_URL: http://127.0.0.1:3000
-      NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-not-a-secret
+      NEXT_PUBLIC_SUPABASE_URL: https://aaaaaaaaaaaaaaaaaaaa.supabase.co
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-non-secret-anon-key
       DELIVERY_ENABLED: "false"
     steps:
       - name: Checkout
@@ -52,6 +57,12 @@ jobs:
 
       - name: Diff integrity
         run: git diff --check
+
+      - name: Supabase project identity security assertions
+        run: node scripts/verify-supabase-identity.mjs
+
+      - name: Supabase project identity behavior
+        run: node --conditions=react-server --test scripts/test-supabase-identity.mjs
 
       - name: Sprint 12.1 security assertions
         run: node scripts/verify-sprint12-1-security.mjs
