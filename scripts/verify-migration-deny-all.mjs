@@ -348,7 +348,7 @@ function traceNodeCommand(root,args,label,visited) {
     if(arg==="--"){scriptIndex=index+1;break;}
     const eq=arg.indexOf("="), option=eq>=0?arg.slice(0,eq):arg, value=eq>=0?arg.slice(eq+1):null;
     if(NODE_PRELOAD_OPTIONS.has(option)) {
-      const spec=value!==null?value:args[index+1];
+      const spec=(value!==null?value:args[index+1])?.trim();
       if(!spec||spec.startsWith("-")) fail("Missing/dynamic Node preload for "+option+" in "+label);
       analyzeScript(root,resolveLocal(root,root,spec,label),visited);
       index+=value!==null?1:2; continue;
@@ -370,7 +370,7 @@ function traceNodeCommand(root,args,label,visited) {
     scriptIndex=index;break;
   }
   if(scriptIndex<0||scriptIndex>=args.length) fail("Dynamic/inline Node execution in "+label);
-  const script=args[scriptIndex];
+  const script=args[scriptIndex]?.trim();
   if(!script||script.startsWith("-")||script.includes("$")||!SCRIPT_PATH.test(script)) fail("Dynamic/unsupported Node entrypoint in "+label);
   const targets=[script];
   if(testMode) for(let i=scriptIndex+1;i<args.length;i+=1) if(!args[i].startsWith("-")&&SCRIPT_PATH.test(args[i])) targets.push(args[i]);

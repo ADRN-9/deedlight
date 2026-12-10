@@ -36,7 +36,7 @@ test("rejects Reviewer 747 exact workflow -> node script -> spawnSync -> supabas
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "import { spawnSync } from 'node:child_process';\nspawnSync('supabase', ['db', 'push']);\n",
-  }, /Child-process module|Child-process API/);
+  }, /Child-process[ /]module|Child-process API/);
 });
 test("follows transitive local JavaScript imports", () => {
   rejects({
@@ -50,19 +50,19 @@ test("follows TypeScript local imports through the configured @ root alias", () 
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "import '@/scripts/lib/runner.ts';\n",
     "scripts/lib/runner.ts": "import { spawnSync } from 'node:child_process';\nspawnSync('supabase', ['db', 'push']);\n",
-  }, /Child-process.module import|Child-process API/);
+  }, /Child-process[ /]module(?: loader)? import|Child-process API/);
 });
 test("rejects process.getBuiltinModule access to child_process", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "process.getBuiltinModule('node:child_process').spawnSync('supabase', ['db','push']);\n",
-  }, /Dynamic\/unsafe builtin module lookup|Process\/module loader API/);
+  }, /Dynamic[ /]unsafe builtin module lookup|Process[ /]module loader API/);
 });
 test("rejects third-party executable wrapper imports", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "import { execa } from 'execa/command';\nawait execa('supabase', ['db','push']);\n",
-  }, /Child-process\/module loader import/);
+  }, /Child-process[ /]module loader import/);
 });
 test("fails closed on unsupported referenced interpreters", () => {
   rejects({
@@ -75,21 +75,21 @@ test("follows local composite action manifests", () => {
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.github/actions/migrate\n",
     ".github/actions/migrate/action.yml": "name: migrate\nruns:\n  using: composite\n  steps:\n    - run: node scripts/migrate.mjs\n      shell: bash\n",
     "scripts/migrate.mjs": "import 'node:child_process';\n",
-  }, /Child-process module/);
+  }, /Child-process[ /]module/);
 });
 test("follows reusable local workflows", () => {
   rejects({
     ".github/workflows/main.yml": "name: root\non: push\njobs:\n  call:\n    uses: ./.github/workflows/reusable.yml\n",
     ".github/workflows/reusable.yml": "name: nested\non: workflow_call\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "import 'node:child_process';\n",
-  }, /Child-process module/);
+  }, /Child-process[ /]module/);
 });
 test("follows npm run aliases recursively", () => {
   rejects({
     "package.json": JSON.stringify({ scripts: { prepare: "npm run inner", inner: "node scripts/migrate.mjs" } }),
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run prepare\n",
     "scripts/migrate.mjs": "const cp = require('node:child_process');\ncp.spawnSync('supabase', ['link']);\n",
-  }, /Child-process module|Child-process API/);
+  }, /Child-process[ /]module|Child-process API/);
 });
 test("rejects shell variables assembled across lines", () => {
   rejects({
@@ -100,7 +100,7 @@ test("follows line-continued local script commands", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node \\\n          scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "import 'node:child_process';\n",
-  }, /Child-process module/);
+  }, /Child-process[ /]module/);
 });
 test("follows psql includes only through local disposable test and migration SQL", () => {
   const root = fixture({
