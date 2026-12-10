@@ -341,6 +341,7 @@ assert_value "select count(*) from public.delivery_provider_events where provide
 assert_value "select count(*) from public.delivery_recipient_suppressions s join public.delivery_provider_events e on e.id=s.source_event_id where s.user_id='00000000-0000-0000-0000-000000000037'::uuid and s.reason='hard_bounce' and e.provider_event_id='deedlight-concurrency-lock-inversion' and e.provider_email_id='deedlight-resend-lock-inversion-a'" "1"
 assert_value "select count(*) from public.delivery_recipient_suppressions where user_id='00000000-0000-0000-0000-000000000037'::uuid" "1"
 assert_value "select count(*) from pg_stat_activity where application_name in ('deedlight-binding-lock-inversion-webhook','deedlight-binding-lock-inversion-binder')" "0"
+echo "provider-event binding: malformed duplicate identity rejected after member-lock wait without deadlock"
 
 set_switch true "Enable switch for transport-first concurrency test."
 JOB="$(create_daily_job '00000000-0000-0000-0000-000000000034' 1)"
@@ -505,7 +506,7 @@ grep -Fq "42501" "$TMP_DIR/stale-old-token.out" || { cat "$TMP_DIR/stale-old-tok
 AFTER_STALE_SENT="$(run_sql -c "select md5(to_jsonb(dl)::text) from public.delivery_ledger dl where id='$JOB_ID'::uuid")"
 [[ "$BEFORE_STALE_SENT" == "$AFTER_STALE_SENT" ]] || { echo "Stale mark_delivery_sent changed the reclaimed ledger row." >&2; exit 1; }
 assert_value "select (state='claimed' and claim_token='$NEW_TOKEN'::uuid and claim_expires_at>clock_timestamp())::text from public.delivery_ledger where id='$JOB_ID'::uuid" "true"
-assert_value "set role service_role; select public.authorize_delivery_job('$JOB_ID'::uuid,'$NEW_TOKEN'::uuid)::text; reset role;" "t"
+assert_value "set role service_role; select public.authorize_delivery_job('$JOB_ID'::uuid,'$NEW_TOKEN'::uuid)::text; reset role;" "true"
 
 reclaim_expired_job() {
   local job_id="$1" old_token="$2" result reclaimed_token
@@ -545,7 +546,7 @@ SQL
   after="$(run_sql -c "select md5(to_jsonb(dl)::text) from public.delivery_ledger dl where id='$job_id'::uuid")"
   [[ "$before" == "$after" ]] || { echo "Stale $label changed the reclaimed ledger row." >&2; exit 1; }
   assert_value "select (state='claimed' and claim_token='$current_token'::uuid and claim_expires_at>clock_timestamp())::text from public.delivery_ledger where id='$job_id'::uuid" "true"
-  assert_value "set role service_role; select public.authorize_delivery_job('$job_id'::uuid,'$current_token'::uuid)::text; reset role;" "t"
+  assert_value "set role service_role; select public.authorize_delivery_job('$job_id'::uuid,'$current_token'::uuid)::text; reset role;" "true"
   after="$(run_sql -c "select md5(to_jsonb(dl)::text) from public.delivery_ledger dl where id='$job_id'::uuid")"
   [[ "$before" == "$after" ]] || { echo "Current-token authorization unexpectedly changed the ledger row for $label." >&2; exit 1; }
   echo "stale-token reclaim: $label rejected T1 and preserved T2"
