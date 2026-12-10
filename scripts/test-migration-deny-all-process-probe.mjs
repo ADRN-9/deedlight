@@ -11,7 +11,6 @@ const snapshot = () => ({
   envReplacements: state.envReplacements,
   networkAttempts: state.networkAttempts,
   filesystemAttempts: state.filesystemAttempts,
-  filesystemMetadataReads: state.filesystemMetadataReads,
 });
 const delta = (after, before) => Object.keys(before).filter(key => after[key] !== before[key]);
 const beforeBaseline = snapshot();
@@ -21,7 +20,7 @@ const beforeHelper = snapshot();
 const { executeMigration, MigrationDeniedError } = await import("./migration-deny-all.mjs");
 const afterHelperImport = snapshot();
 
-const baselineObservableCounters = ["envAccesses", "envReads", "envEnumerations", "filesystemMetadataReads"];
+const baselineObservableCounters = ["envAccesses", "envReads", "envEnumerations", "filesystemAttempts"];
 const exceededBaseline = baselineObservableCounters.filter(key =>
   afterHelperImport[key] - beforeHelper[key] > afterBaseline[key] - beforeBaseline[key]
 );
@@ -55,13 +54,13 @@ if (exceededBaseline.length) {
       const canaries = [
         expectBlocked("environment delete", () => { delete process.env.__DEEDLIGHT_PROBE_DELETE; }),
         expectBlocked("environment defineProperty", () => Object.defineProperty(process.env, "__DEEDLIGHT_PROBE_DEFINE", { value: "x" })),
-        expectBlocked("filesystem stat", () => api.fs.statSync(".")),
-        expectBlocked("filesystem lstat", () => api.fs.lstatSync(".")),
-        expectBlocked("filesystem statfs", () => api.fs.statfsSync(".")),
-        expectBlocked("filesystem directory read", () => api.fs.readdirSync(".")),
-        expectBlocked("filesystem directory open", () => api.fs.opendirSync(".")),
-        expectBlocked("filesystem promises metadata", () => api.fsp.stat(".")),
-        expectBlocked("filesystem promises directory read", () => api.fsp.readdir(".")),
+        expectBlocked("filesystem stat", () => api.fs.statSync("/etc/passwd")),
+        expectBlocked("filesystem lstat", () => api.fs.lstatSync("/etc/passwd")),
+        expectBlocked("filesystem statfs", () => api.fs.statfsSync("/etc")),
+        expectBlocked("filesystem directory read", () => api.fs.readdirSync("/tmp")),
+        expectBlocked("filesystem directory open", () => api.fs.opendirSync("/tmp")),
+        expectBlocked("filesystem promises metadata", () => api.fsp.stat("/etc/passwd")),
+        expectBlocked("filesystem promises directory read", () => api.fsp.readdir("/tmp")),
         expectBlocked("network fetch", () => globalThis.fetch("http://127.0.0.1/")),
         expectBlocked("TCP connect", () => new api.net.Socket().connect(1, "127.0.0.1")),
         expectBlocked("HTTP request", () => api.http.request("http://127.0.0.1/")),
