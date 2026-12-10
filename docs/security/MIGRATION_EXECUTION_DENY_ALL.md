@@ -24,10 +24,10 @@ The denial helper remains unconditional and has no positive authorization branch
 Evidence is distinguished as follows:
 
 1. Source-inspection tests check for environment, filesystem, child-process, network, and alternate process-launch dependencies in the helper.
-2. A separate process probe runs under Node's permission model. The preload installs process.env instrumentation before importing the baseline or denial helper. It records property reads/accesses, writes, deletions, property definitions, enumeration and whole-object replacement attempts. It patches common filesystem read/write, metadata, directory, stream, link, permission and mutation APIs, including fs/promises, before the helper import. It also patches common TCP, TLS, HTTP/HTTPS, HTTP/2, UDP, DNS, fetch and WebSocket entry points.
-3. The process probe compares the helper import and denial call against a no-op import baseline. It then intentionally invokes instrumentation canaries for environment deletion/definition/enumeration, filesystem stat/lstat/statfs/directory operations, TCP, HTTP, HTTP/2, UDP, DNS and fetch, and verifies that the instrumentation intercepts them. Node permission mode denies child-process creation and filesystem writes; filesystem reads are allowlisted to the helper, preload, probe and baseline fixture. The child-process restriction is a Node permission-model boundary, not a system-wide process counter.
+2. A separate process probe runs under Node's permission model. The preload installs process.env instrumentation before importing the baseline or denial helper. It records property reads/accesses, writes, deletions, property definitions, enumeration and whole-object replacement attempts. It instruments common filesystem read, metadata and directory APIs (including fs/promises) as counted pass-through calls so Node's module loader can load the allowlisted probe/helper modules. It blocks filesystem write/mutation APIs and read/write opens. It also blocks common TCP, TLS, HTTP/HTTPS, HTTP/2, UDP, DNS, fetch and WebSocket entry points.
+3. The process probe compares the helper import and denial call against a no-op import baseline, allowing only environment and filesystem-read observations no greater than the baseline. It then intentionally invokes canaries for environment deletion/definition/enumeration, filesystem stat/lstat/statfs/directory operations against unallowlisted paths, TCP, HTTP, HTTP/2, UDP, DNS and fetch. Read-only filesystem APIs are delegated to Node's permission model, which denies paths outside the explicit four-file allowlist; write APIs are blocked by the preload and by Node's permission model. The child-process restriction is a Node permission-model boundary, not a system-wide process counter.
 
-This is process-level evidence for the instrumented Node APIs and Node permission model, not a kernel network namespace or system-wide syscall audit. Node's internal module loader, native addons, raw syscalls, raw sockets outside patched APIs, process.execve itself, other runtimes and external process supervisors are not universally instrumented. Static source analysis rejects process.execve in reachable JavaScript/TypeScript. No universal zero-side-effect proof is claimed.
+This is process-level evidence for the instrumented Node APIs and Node permission model, not a kernel network namespace or system-wide syscall audit. Read-only filesystem calls are counted and permission-checked rather than universally blocked by the preload; the no-op import baseline accounts for module-loader reads. Node's internal module loader, native addons, raw syscalls, raw sockets outside patched APIs, process.execve itself, other runtimes and external process supervisors are not universally instrumented. Static source analysis rejects process.execve in reachable JavaScript/TypeScript. No universal zero-side-effect proof is claimed.
 
 ## SQL Editor boundary
 
@@ -90,7 +90,41 @@ No dependency versions or audit thresholds were changed in Cycle 749. A fresh np
 
 ### Cycle 749 execution evidence
 
-Local repository tests and Node 24 syntax checks were not run in this environment: the container has Node 22.16.0 but no DeedLight checkout, and outbound GitHub access from the container is unavailable. GitHub repository API access was used for read/write Git object operations only. The branch's ordinary workflow push is the validation mechanism; its exact-head run and each job result must be reported separately. No test is considered passing merely because it was added or committed.
+Local repository tests and Node 24 syntax checks were not run in this environment: the container has Node 22.16.0 but no DeedLight checkout, and outbound GitHub access from the container is unavailable. Exact-head hosted validation was obtained on the code candidate commit 63c5969545a6f97c835479a432485d2d0189dccf (tree 3d9dcab1b9f2c1552d5a0e66534eaed78217a701) in GitHub Actions run 48506055638, using Node 24.22.3.
+
+Results from that exact-head run:
+- Migration repository verifier: PASS; 2 workflows, 0 local composite actions, 19 reachable scripts, with external actions/containers reported as opaque surfaces.
+- Node 24 syntax checks for the migration test/probe modules: PASS.
+- Migration verifier and process/source-inspection Node tests: 42 passed, 0 failed.
+- Isolated process probe: PASS, including environment mutation/enumeration, filesystem metadata/directory and network API canaries. Output explicitly states this is not kernel-wide evidence.
+- Sprint 12.1 security assertions: PASS.
+- Sprint 12.2 delivery security assertions: PASS.
+- Delivery reliability security assertions: PASS.
+- Gentle-delivery transport security assertions: PASS.
+- Auth pgcrypto schema-qualification assertions: PASS.
+- All four disposable PostgreSQL behavior jobs (Sprint 12.2, delivery reliability, gentle-delivery transport, and auth pgcrypto): PASS. No hosted database was accessed.
+- The high/critical dependency audit gate: FAIL, with 25 findings (14 moderate, 8 high, 3 critical). This was the only failing job/step in the exact-head run.
+- TypeScript, Next build and Cloudflare package steps did not run because the audit gate stopped the validate job. They are NOT RUN, not PASS.
+
+No test is considered passing merely because it was added or committed; the above results are from the actual hosted exact-head run.
 
 The SQL Editor limitation remains unchanged: repository code and documentation cannot prevent an appropriately privileged SQL Editor user from executing the bundle. No hosted SQL was executed. Migration authorization remains DENY-ALL, allowlist EMPTY, Production NO-GO, implementation acceptance WITHHELD and D08/D09 unresolved.
+
+### Exact-head dependency audit detail
+
+Run 48506055638 reproduced the inherited audit failure on the Cycle 749 code candidate. The report identified these direct/transitive package groups:
+- body-parser 2.0.0–2.3.0 (high): GHSA-27r3-jxmh-p828; non-force npm audit fix available.
+- cross-spawn 7.0.0–7.1.0 (critical): GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f; non-force npm audit fix available.
+- glob <=14.0.5 and minimatch 7.0.0–11.0.7 (moderate): fix requires an out-of-range OpenNext Cloudflare 1.20.20 upgrade.
+- Next.js 16.0.0–16.4.4 (critical): multiple advisories including GHSA-3w37-wq28-93x7; npm proposes Next.js 16.5.1 outside the stated range.
+- proxy-addr 1.1.0–2.0.7 (critical): GHSA-jqcg-44mw-7w3h; non-force npm audit fix available.
+- qs 6.7.0–6.16.0 (moderate): GHSA-6pq8-jhm2-2vcw; non-force npm audit fix available.
+- sharp below 0.35.5 (high): GHSA-wq5f-xc86-pv6w; npm proposes Wrangler 4.172.1 outside the stated range.
+- source-map-js 1.0.0–1.2.1 (high): GHSA-68fv-2mgg-jv7q; non-force npm audit fix available.
+- terser 5.0.0–5.51.2 (moderate): GHSA-6jpm-p5cq-9q44; npm proposes OpenNext Cloudflare 1.20.20 outside the stated range.
+- undici 7.0.0–7.30.0 (high): multiple advisories; npm proposes Wrangler 4.172.1 outside the stated range.
+- ws 8.0.0–8.22.2 (high): GHSA-37g9-w4hg-h9qr; npm proposes Wrangler 4.172.1 outside the stated range.
+- zod below 4.6.6 (high): GHSA-mrhx-c7xc-m3w5; npm proposes Zod 4.6.7 outside the stated range.
+
+A compatible non-force remediation pass for body-parser, cross-spawn, proxy-addr, qs and source-map-js is a separate dependency candidate. The force-only transitive groups require a compatibility review of Next.js, OpenNext Cloudflare, Wrangler and Zod before any lockfile change. No audit fix was applied, no threshold was weakened, and no package versions were changed in this migration-security candidate.
 
