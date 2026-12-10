@@ -172,13 +172,13 @@ begin
 
   v_definition:=lower(pg_get_functiondef(to_regprocedure('public.bind_pending_resend_provider_events()')));
   if position('hashtextextended(new.user_id::text, 0)' in v_definition)=0
-     or position('hashtextextended(new.user_id::text, 0)')>position('update public.delivery_provider_events' in v_definition) then
+     or position('hashtextextended(new.user_id::text, 0)' in v_definition)>position('update public.delivery_provider_events' in v_definition) then
     raise exception 'Pending provider-event binding must acquire the member advisory lock before locking event rows.';
   end if;
 
   v_definition:=lower(pg_get_functiondef(to_regprocedure('public.apply_resend_provider_event_effects(uuid)')));
   if position('hashtextextended(v_user_id::text, 0)' in v_definition)=0
-     or position('hashtextextended(v_user_id::text, 0)')>position('for update' in v_definition) then
+     or position('hashtextextended(v_user_id::text, 0)' in v_definition)>position('for update' in v_definition) then
     raise exception 'Provider-event effects must acquire the member advisory lock before locking the event row.';
   end if;
 
