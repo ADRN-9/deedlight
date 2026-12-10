@@ -45,7 +45,7 @@ wait_for_activity() {
 }
 create_claimed_job() {
   local user_id="$1" key="$2" result
-  result="$(run_sql -c "insert into public.delivery_ledger(user_id,kind,delivery_key,scheduled_for,state,claim_token,claim_expires_at,attempt_count) values ('$user_id'::uuid,'weekly_newsletter','$key',clock_timestamp()-interval '1 day','claimed',gen_random_uuid(),clock_timestamp()+interval '10 minutes',1) returning id::text || '|' || claim_token::text")"
+  result="$(run_sql -c "insert into public.delivery_ledger(user_id,kind,delivery_key,scheduled_for,state,claimed_at,claim_token,claim_expires_at,attempt_count) values ('$user_id'::uuid,'weekly_newsletter','$key',clock_timestamp()-interval '1 day','claimed',clock_timestamp(),gen_random_uuid(),clock_timestamp()+interval '10 minutes',1) returning id::text || '|' || claim_token::text")"
   [[ "$result" == *"|"* ]] || { echo "Could not create claimed job: $result" >&2; exit 1; }
   printf '%s\n' "$result"
 }
@@ -57,9 +57,9 @@ values ('$user_id'::uuid,true,'00:00','UTC')
 on conflict (user_id) do update set daily_enabled=true,reminder_time='00:00',timezone='UTC';
 with due as (select timezone('UTC',clock_timestamp())::date - $offset::integer as day),
 inserted as (
- insert into public.delivery_ledger(user_id,kind,delivery_key,scheduled_for,state,claim_token,claim_expires_at,attempt_count)
+ insert into public.delivery_ledger(user_id,kind,delivery_key,scheduled_for,state,claimed_at,claim_token,claim_expires_at,attempt_count)
  select '$user_id'::uuid,'daily_reminder','daily:'||due.day::text,(due.day::timestamp+time '00:00') at time zone 'UTC',
-   'claimed',gen_random_uuid(),clock_timestamp()+interval '10 minutes',1
+   'claimed',clock_timestamp(),gen_random_uuid(),clock_timestamp()+interval '10 minutes',1
  from due returning id,claim_token
 )
 select id::text||'|'||claim_token::text from inserted;
