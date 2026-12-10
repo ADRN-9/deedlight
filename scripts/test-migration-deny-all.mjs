@@ -56,13 +56,13 @@ test("rejects process.getBuiltinModule access to child_process", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "process.getBuiltinModule('node:child_process').spawnSync('supabase', ['db','push']);\n",
-  }, /Dynamic\\/unsafe builtin module lookup|Process\\/module loader API/);
+  }, /Dynamic\/unsafe builtin module lookup|Process\/module loader API/);
 });
 test("rejects third-party executable wrapper imports", () => {
   rejects({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  migrate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
     "scripts/migrate.mjs": "import { execa } from 'execa/command';\nawait execa('supabase', ['db','push']);\n",
-  }, /Child-process\\/module loader import/);
+  }, /Child-process\/module loader import/);
 });
 test("fails closed on unsupported referenced interpreters", () => {
   rejects({
@@ -138,4 +138,79 @@ test("rejects indirect package aliases and direct database commands", () => {
   rejects({
     "package.json": JSON.stringify({ scripts: { "db:reset": "npm run inner", inner: "supabase db reset" } }),
   }, /Migration\/database|Supabase executable/);
+});
+
+
+test("traces Node --import, --require and --loader in separate and equals forms", () => {
+  const commands = [
+    "node --import ./scripts/preload.mjs scripts/migrate.mjs",
+    "node --import=./scripts/preload.mjs scripts/migrate.mjs",
+    "node --require ./scripts/preload.cjs scripts/migrate.mjs",
+    "node --require=./scripts/preload.cjs scripts/migrate.mjs",
+    "node --loader ./scripts/preload.mjs scripts/migrate.mjs",
+    "node --loader=./scripts/preload.mjs scripts/migrate.mjs",
+  ];
+  for (const command of commands) rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: " + command + "\n",
+    "scripts/preload.mjs": "export {};\n",
+    "scripts/preload.cjs": "module.exports = {};\n",
+    "scripts/migrate.mjs": "process.execve('/bin/sh', ['sh', '-c', 'true']);\n",
+  }, /process[.]execve/);
+});
+
+test("rejects dynamic Function construction through direct, member, computed, aliased and reflective access", () => {
+  const sources = [
+    "const F = Function; new F('return 1')();",
+    "const F = globalThis.Function; new F('return 1')();",
+    "const F = globalThis['Function']; new F('return 1')();",
+    "const key = 'Function'; const F = globalThis[key]; new F('return 1')();",
+    "const key = 'Func' + 'tion'; const F = globalThis[key]; new F('return 1')();",
+    "const key = 'Function'; const F = Reflect.get(globalThis, key); Reflect.construct(F, ['return 1']);",
+    "const F = Object.getOwnPropertyDescriptor(globalThis, 'Function').value; Reflect.construct(F, ['return 1']);",
+  ];
+  for (const source of sources) rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node scripts/migrate.mjs\n",
+    "scripts/migrate.mjs": source + "\n",
+  }, /function-constructor/);
+});
+
+test("rejects process.execve in JavaScript and TypeScript including computed access", () => {
+  for (const [script, source] of [
+    ["scripts/migrate.mjs", "process.execve('/bin/sh', ['sh', '-c', 'true']);"],
+    ["scripts/migrate.ts", "process.execve('/bin/sh', ['sh', '-c', 'true']);"],
+    ["scripts/migrate.mjs", "const run = process['execve']; run('/bin/sh', ['sh']);"],
+    ["scripts/migrate.ts", "const run = process['execve']; run('/bin/sh', ['sh']);"],
+  ]) rejects({
+    ".github/workflows/main.yml": "name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node " + script + "\n",
+    [script]: source + "\n",
+  }, /process[.]execve/);
+});
+
+test("accepts one explicit disposable psql target using long equals options", () => {
+  const root=fixture({
+    ".github/workflows/main.yml":"name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: psql --host=127.0.0.1 --port=5432 --dbname=deedlight_test --file=scripts/test-run.sql\n",
+    "scripts/test-run.sql":"select 1;\n",
+  });
+  try { assert.deepEqual(verifyRepository(root),{workflows:1,actions:0,scripts:0}); }
+  finally { rmSync(root,{recursive:true,force:true}); }
+});
+
+test("rejects PostgreSQL connection strings and ambiguous --dbname overrides", () => {
+  const commands=[
+    "psql --host 127.0.0.1 --port 5432 --dbname postgresql://prod.example/db --file scripts/test-run.sql",
+    "psql --host 127.0.0.1 --port 5432 --dbname deedlight_test --dbname production --file scripts/test-run.sql",
+    "psql --host 127.0.0.1 --port 5432 --dbname deedlight_test production --file scripts/test-run.sql",
+    "psql --host 127.0.0.1 --port 5432 --dbname=deedlight_test --dbname=production --file scripts/test-run.sql",
+  ];
+  for(const command of commands)rejects({
+    ".github/workflows/main.yml":"name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "+command+"\n",
+    "scripts/test-run.sql":"select 1;\n",
+  },/connection string|ambiguous|Duplicate/);
+});
+
+test("rejects workflow, job and step credential injection", () => {
+  rejects({".github/workflows/main.yml":"name: test\non: push\nenv:\n  SUPABASE_SERVICE_ROLE_KEY: "+"$"+"{{ secrets.PROD_KEY }}\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo safe\n"},/environment injection|credential environment/);
+  rejects({".github/workflows/main.yml":"name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    env:\n      SUPABASE_DB_PASSWORD: production-password\n    steps:\n      - run: echo safe\n"},/credential environment/);
+  rejects({".github/workflows/main.yml":"name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo safe\n        env:\n          CLOUDFLARE_API_TOKEN: "+"$"+"{{ secrets.CF_TOKEN }}\n"},/environment injection|credential environment/);
+  rejects({".github/workflows/main.yml":"name: test\non: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo safe\n        env:\n          PGPASSWORD: "+"$"+"{{ secrets.POSTGRES_PASSWORD }}\n"},/environment injection|Non-disposable PostgreSQL/);
 });

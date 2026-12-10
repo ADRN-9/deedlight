@@ -28,14 +28,14 @@ begin
 end;
 $$;
 
--- Use a curated week not consumed by the reliability terminal fixtures.
-insert into public.weekly_goodness_features (week_start)
-values ('2026-10-26')
-on conflict (week_start) do nothing;
-
+-- Use one transaction-stable current UTC week and scheduler timestamp.
+set time zone 'UTC';
 set role service_role;
 do $$
 declare
+  v_now timestamptz := now();
+  v_week_start date := date_trunc('week', now() at time zone 'UTC')::date;
+  v_claim_now timestamptz := v_now + interval '1 minute';
   v_inserted integer;
   v_inserted_again integer;
   v_id uuid;
@@ -43,28 +43,24 @@ declare
   v_started_1 timestamptz;
   v_started_2 timestamptz;
 begin
-  v_inserted := public.enqueue_current_weekly_goodness_if_curated(
-    '2026-10-26 16:00:00+00'::timestamptz,
-    5000
-  );
+  insert into public.weekly_goodness_features (week_start)
+  values (v_week_start)
+  on conflict (week_start) do nothing;
 
+  v_inserted := public.enqueue_current_weekly_goodness_if_curated(v_now, 5000);
   if v_inserted <> 1 then
     raise exception 'Expected one eligible curated weekly delivery, got %.', v_inserted;
   end if;
 
-  v_inserted_again := public.enqueue_current_weekly_goodness_if_curated(
-    '2026-10-26 16:00:00+00'::timestamptz,
-    5000
-  );
-
+  v_inserted_again := public.enqueue_current_weekly_goodness_if_curated(v_now, 5000);
   if v_inserted_again <> 0 then
     raise exception 'Repeated weekly scheduler call created duplicate logical deliveries.';
   end if;
 
   select job_id, claim_token
   into v_id, v_token
-  from public.claim_delivery_jobs('2026-10-26 16:01:00+00'::timestamptz, 100)
-  where delivery_key = 'weekly:2026-10-26'
+  from public.claim_delivery_jobs(v_claim_now, 100)
+  where delivery_key = 'weekly:' || v_week_start::text
   limit 1;
 
   if v_id is null or v_token is null then
@@ -77,7 +73,6 @@ begin
 
   v_started_1 := public.begin_delivery_transport(v_id, v_token);
   v_started_2 := public.begin_delivery_transport(v_id, v_token);
-
   if v_started_1 is null or v_started_2 is distinct from v_started_1 then
     raise exception 'Transport start timestamp is not stable across retries.';
   end if;

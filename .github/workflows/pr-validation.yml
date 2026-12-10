@@ -65,6 +65,7 @@ jobs:
           --allow-fs-read=scripts/migration-deny-all.mjs
           --allow-fs-read=scripts/test-migration-deny-all-preload.cjs
           --allow-fs-read=scripts/test-migration-deny-all-process-probe.mjs
+          --allow-fs-read=scripts/test-migration-deny-all-process-import-fixture.mjs
           --allow-fs-read=scripts/migration-deny-all-process-baseline.mjs
           --import=./scripts/test-migration-deny-all-preload.cjs
           scripts/test-migration-deny-all-process-probe.mjs
