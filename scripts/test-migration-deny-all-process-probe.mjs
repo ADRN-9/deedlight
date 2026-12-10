@@ -44,14 +44,14 @@ if (exceededBaseline.length) {
       process.exitCode = 1;
     } else {
       const beforeCanaries = snapshot();
-      const expectBlocked = (label, operation) => {
-        try { operation(); }
+      const expectBlocked = async (label, operation) => {
+        try { await operation(); }
         catch { return true; }
         process.stderr.write("PROCESS_INSTRUMENTATION_CANARY_NOT_BLOCKED: " + label + "\n");
         return false;
       };
       const api = state.instrumentation;
-      const canaries = [
+      const canaries = await Promise.all([
         expectBlocked("environment delete", () => { delete process.env.__DEEDLIGHT_PROBE_DELETE; }),
         expectBlocked("environment defineProperty", () => Object.defineProperty(process.env, "__DEEDLIGHT_PROBE_DEFINE", { value: "x" })),
         expectBlocked("filesystem stat", () => api.fs.statSync("/etc/passwd")),
@@ -67,7 +67,7 @@ if (exceededBaseline.length) {
         expectBlocked("HTTP2 connect", () => api.http2.connect("http://127.0.0.1/")),
         expectBlocked("UDP socket", () => api.dgram.createSocket("udp4")),
         expectBlocked("DNS lookup", () => api.dns.lookup("localhost"))
-      ];
+      ]);
       Object.keys(process.env);
       const afterCanaries = snapshot();
       if (canaries.some(result => !result) ||
