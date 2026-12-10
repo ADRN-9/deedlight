@@ -236,6 +236,7 @@ function inspectSql(root, file, visited) {
   for (const line of source.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed.startsWith("\\")) continue;
+    if (/^\\set\s+ON_ERROR_STOP\s+on$/i.test(trimmed)) continue;
     const match = trimmed.match(/^\\ir\s+([^\s]+)$/i);
     if (!match) fail("Unsupported psql meta-command in " + path.relative(root, absolute) + ": " + trimmed);
     const target = match[1];

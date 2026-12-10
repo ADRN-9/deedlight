@@ -105,7 +105,7 @@ test("follows line-continued local script commands", () => {
 test("follows psql includes only through local disposable test and migration SQL", () => {
   const root = fixture({
     ".github/workflows/main.yml": "name: test\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: psql --host 127.0.0.1 --port 5432 --dbname deedlight_test --file scripts/test-run.sql\n",
-    "scripts/test-run.sql": "\\ir ../supabase/migrations/20260101_test_fixture.sql\n",
+    "scripts/test-run.sql": "\\set ON_ERROR_STOP on\n\\ir ../supabase/migrations/20260101_test_fixture.sql\n",
     "supabase/migrations/20260101_test_fixture.sql": "select 1;\n",
   });
   try { assert.deepEqual(verifyRepository(root), { workflows: 1, actions: 0, scripts: 0 }); }
