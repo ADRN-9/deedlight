@@ -1,3 +1,10 @@
+-- DEEDLIGHT SECURITY NOTICE: MANUAL SQL EDITOR BUNDLE
+-- DO NOT EXECUTE AGAINST ANY HOSTED PROJECT.
+-- This bundle bypasses repository CI and the migration DENY-ALL code boundary.
+-- It contains executable schema/data SQL; comments cannot enforce target authorization.
+-- No Production, Preview, synthetic, or unknown hosted target is authorized.
+-- Use only under a separately approved, independently verified non-production process.
+
 create extension if not exists pgcrypto;
 
 create or replace function public.set_updated_at()

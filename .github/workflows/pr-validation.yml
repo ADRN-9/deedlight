@@ -53,6 +53,12 @@ jobs:
       - name: Diff integrity
         run: git diff --check
 
+      - name: Migration deny-all repository boundary
+        run: node scripts/verify-migration-deny-all.mjs
+
+      - name: Migration deny-all negative behavior
+        run: node --test scripts/test-migration-deny-all.mjs
+
       - name: Sprint 12.1 security assertions
         run: node scripts/verify-sprint12-1-security.mjs
 
