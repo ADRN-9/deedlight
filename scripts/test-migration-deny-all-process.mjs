@@ -7,6 +7,23 @@ test("source inspection: denial helper has no environment, filesystem, process o
   assert.doesNotMatch(helper, /process\.env|child_process|node:fs|node:net|node:http|node:https|fetch\s*\(|WebSocket|Deno\.Command|Bun\.spawn/);
   assert.doesNotMatch(helper, /\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(/);
 });
+test("denies when independent authorization is absent", async () => {
+  const { executeMigration, MigrationDeniedError } = await import("./migration-deny-all.mjs");
+  assert.throws(() => executeMigration(), MigrationDeniedError);
+});
+test("ignores caller-controlled authorization and argument overrides without inspecting them", async () => {
+  const { executeMigration, MigrationDeniedError } = await import("./migration-deny-all.mjs");
+  let propertyReads = 0;
+  const hostile = new Proxy({}, { get() { propertyReads += 1; throw new Error("caller input inspected"); } });
+  assert.throws(() => executeMigration(hostile, {
+    authorized: true,
+    allowlist: ["caller-controlled-project"],
+    target: "non-production",
+    executable: "/tmp/fake-supabase",
+    args: ["db", "push"],
+  }), MigrationDeniedError);
+  assert.equal(propertyReads, 0);
+});
 test("target categories remain unconditionally denied", async () => {
   const { executeMigration, MigrationDeniedError } = await import("./migration-deny-all.mjs");
   for (const target of [undefined, null, "", "production", "preview", "synthetic", "unknown", { projectRef: "prod", environment: "preview" }]) {
